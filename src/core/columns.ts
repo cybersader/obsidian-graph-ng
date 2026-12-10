@@ -1,5 +1,4 @@
-import { fail } from "./declaration";
-import { groupColumn, predicateColumn, type GraphDeclaration } from './declaration';
+import { fail, utf8, utf8Decode, groupColumn, predicateColumn, type GraphDeclaration } from './declaration';
 import type { FactRow } from './projection';
 export interface Strings { bytes: Uint8Array; offsets: Uint32Array }
 export interface RowColumns {
@@ -17,7 +16,7 @@ export function declaredKeys(d: GraphDeclaration): string[] {
     ...(d.carrierResolvers ?? []).flatMap(r => r.key === '$path' ? [] : [r.key]), ...(d.hierarchy ? [d.hierarchy.parentProperty] : []), ...(d.interest ? [d.interest.property] : [])])].sort();
 }
 export function encodeStrings(strings: readonly string[]): Strings {
-  const encoder = new TextEncoder(), offsets = new Uint32Array(strings.length + 1);
+  const offsets = new Uint32Array(strings.length + 1);
   // One encode call for ASCII columns, rather than one native crossing per cell.
   // Fall back as a whole for Unicode: joining isolated surrogate halves across
   // cell boundaries would otherwise change their independently encoded bytes.
@@ -26,21 +25,21 @@ export function encodeStrings(strings: readonly string[]): Strings {
     if (!/^[\x00-\x7f]*$/.test(strings[i]!)) { ascii = false; break; }
     length += strings[i]!.length; offsets[i + 1] = length;
   }
-  if (ascii) return { bytes: encoder.encode(strings.join('')), offsets };
+  if (ascii) return { bytes: utf8.encode(strings.join('')), offsets };
   // UTF-8 needs at most three bytes per UTF-16 unit. One scratch allocation avoids
   // one backing allocation per cell while keeping transferred dictionaries exact.
   const scratch = new Uint8Array(strings.reduce((n, s) => n + s.length * 3, 0));
   let used = 0;
-  for (let i = 0; i < strings.length; i++) { used += encoder.encodeInto(strings[i]!, scratch.subarray(used)).written; offsets[i + 1] = used; }
+  for (let i = 0; i < strings.length; i++) { used += utf8.encodeInto(strings[i]!, scratch.subarray(used)).written; offsets[i + 1] = used; }
   return { bytes: scratch.slice(0, used), offsets };
 }
 export function decodeStrings(s: Strings): string[] {
   if (!s.offsets.length || s.offsets[0] !== 0 || s.offsets.at(-1) !== s.bytes.length) fail('Invalid dictionary length');
-  const decoder = new TextDecoder('utf-8', { fatal: true }), result: string[] = [];
-  const whole = decoder.decode(s.bytes), ascii = whole.length === s.bytes.length;
+  const result: string[] = [];
+  const whole = utf8Decode.decode(s.bytes), ascii = whole.length === s.bytes.length;
   for (let i = 0; i < s.offsets.length - 1; i++) {
     if (s.offsets[i + 1]! < s.offsets[i]!) fail('Invalid dictionary offsets');
-    result.push(ascii ? whole.slice(s.offsets[i], s.offsets[i + 1]) : decoder.decode(s.bytes.subarray(s.offsets[i], s.offsets[i + 1])));
+    result.push(ascii ? whole.slice(s.offsets[i], s.offsets[i + 1]) : utf8Decode.decode(s.bytes.subarray(s.offsets[i], s.offsets[i + 1])));
   }
   return result;
 }

@@ -1,5 +1,6 @@
 import { Menu, setIcon } from 'obsidian';
 import { middleTruncate } from './label-layout';
+import { el } from './connection-card';
 
 /** One chip of the visited-notes trail: its position in the history and whether it is where you are. */
 export interface Crumb { index: number; node: number; current: boolean }
@@ -28,7 +29,7 @@ export class Breadcrumb {
   readonly root: HTMLElement;
   private crumbKey: unknown[] = [];
   constructor(parent: HTMLElement, private crumbName: (n: number) => string, private travelBy: (by: number) => void, private clearCrumbs: () => void, private editCrumbs: (index: number, newer: boolean) => void) {
-    this.root = parent.appendChild(Object.assign(document.createElement('nav'), { className: 'graph-ng-crumbs' }));
+    this.root = parent.appendChild(el('nav', '', 'graph-ng-crumbs'));
     this.root.setAttribute('aria-label', 'Recent notes'); this.root.hidden = true;
   }
   /** Per frame: only rebuild when history moves. Keep keyboard focus through travel and edits. */
@@ -39,7 +40,7 @@ export class Breadcrumb {
     const focused = this.root.contains(document.activeElement), { shown, older } = on ? trail(items, at, max) : { shown: [], older: [] };
     this.root.hidden = shown.length < 2; this.root.textContent = '';
     if (this.root.hidden) return;
-    const make = <K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, parent: HTMLElement = this.root) => parent.appendChild(Object.assign(document.createElement(tag), { className: cls }));
+    const make = (tag: string, cls: string, parent: HTMLElement = this.root) => parent.appendChild(el(tag, '', cls));
     const icon = make('span', 'graph-ng-crumbs-icon'); setIcon(icon, 'history'); icon.setAttribute('aria-hidden', 'true');
     const menuAt = (menu: Menu, el: HTMLElement) => { const r = el.getBoundingClientRect(); menu.showAtPosition({ x: r.left, y: r.bottom }); };
     if (older.length) {

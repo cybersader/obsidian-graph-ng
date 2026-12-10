@@ -1,4 +1,4 @@
-import { fail, isInt } from './core/declaration';
+import { fail, isInt, utf8 } from './core/declaration';
 import { CACHE_FORMAT, MAX_CHUNK_BYTES, hashBytes, type BinaryAdapter, type BinaryGeneration, type GenerationMeta, type StoreOptions } from './core/binary-layout';
 interface Part { name: string; bytes: number; chunks: { bytes: number; hash: string }[] }
 interface Manifest { meta: GenerationMeta; parts: Part[] }
@@ -47,13 +47,13 @@ export class BinaryLayoutStore {
     }
     // Commit point is the small manifest, then the LRU pointer. Incomplete writes are never loaded.
     const manifest = JSON.stringify({ meta: g.meta, parts });
-    if (new TextEncoder().encode(manifest).length > MAX_CHUNK_BYTES) fail('Manifest byte budget exceeded');
+    if (utf8.encode(manifest).length > MAX_CHUNK_BYTES) fail('Manifest byte budget exceeded');
     await this.#adapter.write(`${directory}/manifest.json`, manifest);
     const all = (await this.#entries()).filter(e => !(e.declarationHash === g.meta.declarationHash && e.key === g.meta.key));
     all.push({ declarationHash: g.meta.declarationHash, key: g.meta.key });
     // One current generation per declaration, with an overall configurable declaration LRU.
     const keep = all.filter((e, i) => !all.slice(i + 1).some(n => n.declarationHash === e.declarationHash)).slice(-this.options.cachedDeclarations);
-    const index = JSON.stringify(keep); if (new TextEncoder().encode(index).length > MAX_CHUNK_BYTES) fail('Cache index byte budget exceeded');
+    const index = JSON.stringify(keep); if (utf8.encode(index).length > MAX_CHUNK_BYTES) fail('Cache index byte budget exceeded');
     await this.#adapter.write(`${this.options.directory}/index.json`, index);
     for (const e of all) {
       const kept = keep.some(k => k.key === e.key && k.declarationHash === e.declarationHash);

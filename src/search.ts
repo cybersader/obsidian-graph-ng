@@ -1,4 +1,5 @@
 import { plural } from './graph-information';
+import { el } from './connection-card';
 import { workingText } from './working';
 import { iconButton, panelHelp } from './panel-help';
 import { registerAction, type RendererControls } from './interaction';
@@ -52,8 +53,7 @@ export class Omnibox {
   #host: RendererControls;
   constructor(host: RendererControls, parent: HTMLElement, private findSource: SearchSource, toolbar?: HTMLInputElement) {
     this.#host = host;
-    const make = <T extends HTMLElement>(tag: string, cls: string, into: HTMLElement) => into.appendChild(Object.assign(document.createElement(tag), { className: cls })) as T;
-    const root = this.findBox = make('div', 'graph-ng-find', toolbar?.parentElement ?? parent); root.hidden = true;
+    const root = this.findBox = (toolbar?.parentElement ?? parent).appendChild(el('div', '', 'graph-ng-find')); root.hidden = true;
     const attrs = { role: 'combobox', 'aria-autocomplete': 'list', 'aria-expanded': 'false', 'aria-controls': this.findId };
     let pressing = false;
     if (toolbar) {
@@ -73,17 +73,17 @@ export class Omnibox {
         for (const k of Object.keys(attrs)) toolbar.removeAttribute(k);
       };
     } else {
-      const head = make('div', 'graph-ng-find-head', root), input = this.findInput = make<HTMLInputElement>('input', 'graph-ng-find-input', head);
+      const head = root.appendChild(el('div', '', 'graph-ng-find-head')), input = this.findInput = head.appendChild(el('input', '', 'graph-ng-find-input')) as HTMLInputElement;
       const close = iconButton(head, 'Close search', 'x', 'clickable-icon graph-ng-find-close'); close.type = 'button'; close.onclick = () => this.findClose();
       input.type = 'search'; input.placeholder = 'Find a note…'; input.maxLength = VIEW_LIMITS.query; input.spellcheck = false;
       input.setAttribute('aria-label', 'Find a note by name or ID');
     }
     const input = this.findInput;
     for (const [k,v] of Object.entries(attrs)) input.setAttribute(k, v);
-    this.findList = make('div', 'graph-ng-find-list', root); this.findList.id = this.findId; this.findList.setAttribute('role', 'listbox');
-    this.findStatus = make('div', 'graph-ng-find-status', root); this.findStatus.setAttribute('aria-live', 'polite');
-    if (!toolbar) panelHelp(make('div', 'graph-ng-find-keys', root), 'Keys', '↑ ↓ preview. Enter jumps. Shift+Enter filters. Alt+Enter finds a path from the selected note. Escape dismisses.');
-    this.findRing = make('div', 'graph-ng-find-ring', parent); this.findRing.hidden = true; this.findRing.setAttribute('aria-hidden', 'true');
+    this.findList = root.appendChild(el('div', '', 'graph-ng-find-list')); this.findList.id = this.findId; this.findList.setAttribute('role', 'listbox');
+    this.findStatus = root.appendChild(el('div', '', 'graph-ng-find-status')); this.findStatus.setAttribute('aria-live', 'polite');
+    if (!toolbar) panelHelp(root.appendChild(el('div', '', 'graph-ng-find-keys')), 'Keys', '↑ ↓ preview. Enter jumps. Shift+Enter filters. Alt+Enter finds a path from the selected note. Escape dismisses.');
+    this.findRing = parent.appendChild(el('div', '', 'graph-ng-find-ring')); this.findRing.hidden = true; this.findRing.setAttribute('aria-hidden', 'true');
     input.oninput = () => {
       if (toolbar) {
         root.hidden = !input.value.trim();
@@ -147,14 +147,13 @@ export class Omnibox {
     workingText(this.findStatus, this.ranked && !this.findHits.length ? 'No matching notes' : '');
     if (!p) return;
     const option = (i: number, pick: (e: MouseEvent) => void) => {
-      const row = list.appendChild(Object.assign(document.createElement('div'), { className: 'graph-ng-find-row', id: `${this.findId}-${i}` }));
+      const row = list.appendChild(el('div', '', 'graph-ng-find-row')); row.id = `${this.findId}-${i}`;
       row.setAttribute('role', 'option'); row.setAttribute('aria-selected', 'false');
       row.onpointerdown = e => e.preventDefault(); row.onclick = e => { if (this.restoreInput) this.findInput.focus({ preventScroll: true }); pick(e); }; return row;
     };
     this.findHits.forEach((node, i) => {
       const row = option(i, e => void this.findGo(i, e.altKey)), path = renderPath(p, node);
-      const span = (cls: string, text: string) => { row.appendChild(Object.assign(document.createElement('span'), { className: cls, textContent: text })); };
-      span('graph-ng-find-name', path.slice(path.lastIndexOf('/') + 1).replace(/\.md$/i, '')); span('graph-ng-find-group', this.#host.groupLabel?.(node) ?? 'Ungrouped'); span('graph-ng-find-path', path);
+      for (const [text, cls] of [[path.slice(path.lastIndexOf('/') + 1).replace(/\.md$/i, ''), 'graph-ng-find-name'], [this.#host.groupLabel?.(node) ?? 'Ungrouped', 'graph-ng-find-group'], [path, 'graph-ng-find-path']] as const) row.appendChild(el('span', text, cls));
     });
     if (this.restoreInput && this.ranked && total !== undefined) {
       this.matchCount = plural(total, 'matching note');

@@ -71,6 +71,18 @@ export function incidentEdges(p: Pick<Projection, 'paths' | 'source' | 'target'>
   for (let e = 0; e < p.source.length; e++) { edges[cursor[p.source[e]!]!++] = e; edges[cursor[p.target[e]!]!++] = e; }
   return { offsets, edges };
 }
+/** Reverse declared hierarchy CSR (`up` parents -> children per parent), built once per projection. */
+export function reverseHierarchy(up: { offsets: Uint32Array; targets: Uint32Array } | undefined) {
+  if (!up?.targets.length) return;
+  const n = up.offsets.length - 1, offsets = new Uint32Array(n + 1);
+  for (let c = 0; c < n; c++) for (let j = up.offsets[c]!; j < up.offsets[c + 1]!; j++) { const p = up.targets[j]!; if (p < n) offsets[p + 1]!++; }
+  for (let i = 1; i <= n; i++) offsets[i]! += offsets[i - 1]!;
+  const targets = new Uint32Array(offsets[n]!), cursor = offsets.slice();
+  for (let c = 0; c < n; c++) for (let j = up.offsets[c]!; j < up.offsets[c + 1]!; j++) {
+    const p = up.targets[j]!; if (p < n) targets[cursor[p]!++] = c;
+  }
+  return { offsets, targets };
+}
 /** Graduated focus, presentation only. Node tiers go in the G byte of the RGBA `state` with explicit
  * precedence focus = direct (255) > ancestor (192) > 2-hop (128) > same group (64) > context (0):
  * direct is the minimum hop over type-visible (`on`) edges between filter-visible (`vis`) nodes;

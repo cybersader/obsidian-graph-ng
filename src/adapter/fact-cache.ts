@@ -1,7 +1,6 @@
-import { fail, isInt } from "../core/declaration";
+import { fail, isInt, digest, utf8, utf8Decode } from "../core/declaration";
 import { hashBytes as sha, MAX_CHUNK_BYTES as FACT_CHUNK, type BinaryAdapter } from '../core/binary-layout';
 import type { FactRow } from '../core/projection';
-import { digest } from '../core/declaration';
 import { yieldTask } from '../core/scheduler';
 
 export const FACT_FORMAT = 1, FACT_BYTES = 32 * 1024 * 1024;
@@ -135,7 +134,7 @@ export class FactCache {
         if ((await this.#disk.stat(file))?.size !== p.bytes) invalid();
         check(); const bytes = new Uint8Array(await this.#disk.readBinary(file));
         if (bytes.length !== p.bytes || await sha(bytes) !== p.hash) invalid();
-        const batch: FactRow[] = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+        const batch: FactRow[] = JSON.parse(utf8Decode.decode(bytes));
         if (!Array.isArray(batch) || batch.length > 256) invalid();
         bounded(batch);
         for (const row of batch) {
@@ -172,7 +171,7 @@ export class FactCache {
         }
       }
       const flush = async () => {
-        check(); const bytes = new TextEncoder().encode(`[${batch.join(',')}]`);
+        check(); const bytes = utf8.encode(`[${batch.join(',')}]`);
         if (bytes.length > FACT_CHUNK || (total += bytes.length) > FACT_BYTES || siblings + parts.length >= 4096) invalid();
         const hash = await sha(bytes); check();
         const part = parts.length;
@@ -182,7 +181,7 @@ export class FactCache {
       for (const row of rows) {
         check(); if (++count > 100000) invalid();
         bounded(row, 1); // Reject cycles, excessive depth and nonfinite values before JSON can normalize them.
-        const text = JSON.stringify(row), bytes = new TextEncoder().encode(text).length;
+        const text = JSON.stringify(row), bytes = utf8.encode(text).length;
         if (bytes + 2 > FACT_CHUNK) invalid();
         // Count the exact JSON representation, including sparse-array nulls and the batch row slot.
         const children = bounded(JSON.parse(text), 1) + 1;

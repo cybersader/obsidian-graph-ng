@@ -180,6 +180,10 @@ button.graph-ng-stat > .graph-ng-stat-label { text-align:start; }
 .graph-ng-endpoints { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .graph-ng-view[data-room-incomplete=true] .graph-ng-room-warning { display:block; }
 .graph-ng-card-identity, .graph-ng-room-warning, .graph-ng-room-pending, .graph-ng-card-caption { color:var(--gng-text-muted); line-height:var(--gng-leading-tight); }
+.graph-ng-card-parents, .graph-ng-card-children { display:flex; flex-wrap:wrap; align-items:center; gap:var(--gng-space-1); font-size:var(--gng-text-xs); }
+.graph-ng-card-parents > span:first-child, .graph-ng-card-children > span:first-child, .graph-ng-card-sep { color:var(--gng-text-muted); flex-shrink:0; }
+.graph-ng-card-parent { max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:var(--gng-text-xs); line-height:var(--gng-leading-tight); padding:var(--gng-space-1) var(--gng-space-2); border-radius:var(--gng-chrome-radius); }
+.graph-ng-card-parent.is-hidden { color:var(--gng-text-muted); border:1px dashed var(--background-modifier-border); }
 .graph-ng-card-primary, .graph-ng-card-actions { display:grid; gap:var(--gng-space-2); grid-auto-rows:1fr; }
 .graph-ng-card-actions { grid-template-columns:repeat(2,minmax(0,1fr)); padding-block:var(--gng-space-2); }
 .graph-ng-card-actions > button:last-child:nth-child(odd) { grid-column:1 / -1; }

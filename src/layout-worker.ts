@@ -1,4 +1,4 @@
-import { fail, isInt } from "./core/declaration";
+import { fail, isInt, utf8Decode } from "./core/declaration";
 import { layoutIdentity, usesVisualStop, validateLayout } from './core/layout-options';
 import { probeGpu } from './gpu-probe';
 import { renderProjection } from './render-projection';
@@ -17,7 +17,8 @@ import { canonicalRows, generationKey } from './core/generation';
 import { warmLayout, validSavedLayout } from './core/incremental';
 import { CACHE_FORMAT, decodeLayout, encodeLayout, type BinaryLayout, type GenerationMeta } from './core/binary-layout';
 import { edgeHashes, hashEdge, edgeHashSet } from './core/edge-hash';
-import { layoutProducer, evaluation, type PipelineRequest, type PipelineConfig, type LayoutResult } from './pipeline';
+import { layoutProducer, evaluation } from './layout-engine-policy';
+import type { PipelineRequest, PipelineConfig, LayoutResult } from './pipeline';
 import { carrierHiddenBy, emptyView, explore, groupColumn, hide, relationshipNotes, searchSteps, type ExploreResult, type ExploreView } from './core/explore';
 const rows = new Map<string, FactRow>();
 let cachedRowsSchema = '', cachedRowsPayload = '';
@@ -125,7 +126,7 @@ async function handle(r: PipelineRequest, revision: number, control: EvaluationC
     case 'gpu': return typeof OffscreenCanvas === 'undefined' ? undefined : probeGpu(new OffscreenCanvas(1, 1));
     case 'external': {
       if (r.bytes.byteLength > r.maxBytes) fail('Projection byte limit exceeded');
-      const value: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(r.bytes)); validateGroupProjection(value, r.limits); return value;
+      const value: unknown = JSON.parse(utf8Decode.decode(r.bytes)); validateGroupProjection(value, r.limits); return value;
     }
     case 'configure': {
       preparedLayout = undefined;

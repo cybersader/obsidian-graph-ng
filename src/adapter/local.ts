@@ -493,6 +493,18 @@ export class LocalAdapter {
     if (!verifiedDerived) this.forget(path);
     const fm = (usable ? fact.frontmatter : cache?.frontmatter) ?? {}, properties = Object.create(null) as Record<string, unknown>;
     for (const key of this.keys ?? Object.keys(fm)) if (key !== 'position' && Object.hasOwn(fm, key)) properties[key] = fm[key];
+    // Resolve Obsidian frontmatter links for hierarchy.parentProperty in the host adapter, keeping link grammar out of core.
+    const pk = this.declaration?.hierarchy?.parentProperty, pv = pk ? properties[pk] : undefined;
+    if (pk && (typeof pv === 'string' || Array.isArray(pv))) {
+      const fl = (cache ?? ((typeof pv === 'string' ? pv.includes('[[') : pv.some(x => typeof x === 'string' && x.includes('[['))) ? this.app.metadataCache.getFileCache(file) : null))?.frontmatterLinks;
+      if (fl?.length) {
+        const dest = (link: string) => { const f = this.app.metadataCache.getFirstLinkpathDest?.(link.split('#', 1)[0]!, path); return f?.path.endsWith('.md') ? f.path : ''; };
+        let out: unknown[] | undefined;
+        for (const l of fl) if (typeof pv === 'string') { if (l.key === pk) { const r = dest(l.link); if (r) properties[pk] = r; break; } }
+        else if (l.key.startsWith(pk + '.')) { const s = l.key.slice(pk.length + 1), i = /^\d+$/.test(s) ? +s : -1, r = i >= 0 && i < pv.length ? dest(l.link) : ''; if (r) (out ??= pv.slice())[i] = r; }
+        if (out) properties[pk] = out;
+      }
+    }
     // Derived properties never invent the declared native producer's targets.
     let rawLinks: Record<string, number> | undefined;
     const links = this.#needsLinks ? { [this.producer]: (rawLinks = this.app.metadataCache.resolvedLinks[path]) ? Object.keys(rawLinks).filter(p => p.endsWith('.md')).sort() : [] } : undefined;

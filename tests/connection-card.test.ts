@@ -1,6 +1,6 @@
 import { test, expect, beforeAll, afterAll } from 'bun:test';
 import { connectionGroups, navigatorSections, filterConnections, entryTitle, ConnectionCard, NAV_DEBOUNCE_MS, type CardHost, reach, neighbourhood, NavHistory, dockCard, sheetCard, DOCK_ROOM, SHEET_WIDTH } from '../src/connection-card';
-import { incidentEdges } from '../src/render-data';
+import { incidentEdges, reverseHierarchy } from '../src/render-data';
 import { buildProjection } from '../src/core/projection';
 import { validateDeclaration, type GraphDeclaration } from '../src/core/declaration';
 import { renderProjection } from '../src/render-projection';
@@ -168,7 +168,7 @@ test('navigator fallback, bounded title and hub filtering fetch each title once,
 class El {
   children: El[] = []; parent: El | null = null; attrs: Record<string, string> = {}; style: Record<string, string> = {}; dataset: Record<string, string> = {};
   open = false; hidden = false; disabled = false; className = ''; id = ''; title = ''; value = ''; type = ''; placeholder = ''; maxLength = 0; scrollTop = 0; text = '';
-  onclick?: (e: any) => void; oninput?: () => void; onfocus?: () => void; onblur?: () => void;
+  onclick?: (e: any) => void; oninput?: () => void; onfocus?: () => void; onblur?: () => void; onmouseenter?: () => void; onmouseleave?: () => void;
   static active: El | null = null;
   constructor(readonly tagName: string) {}
   get textContent(): string { return this.text + this.children.map(c => c.textContent).join(''); }
@@ -434,4 +434,630 @@ test('card second review: large endpoint caption has bounded readable text and a
   expect(secondary.textContent.length).toBeLessThanOrEqual(72); expect(secondary.textContent).toContain('…'); expect(secondary.title).toBe(caption);
   expect(row.attrs['aria-describedby']).toBe(detail.id); expect(detail.textContent).not.toContain(endpoints); expect(detail.textContent).toContain('→ mentions');
   expect(row.find('graph-ng-connection-title')[0]!.textContent).toBe('Destination');
+});
+
+test('card parent header: singular and plural labels, middle truncation, travel with back history, and hover or focus cues', () => {
+  const exact36 = 'Exact-36-char-parent-name-0123456789';
+  const longName = 'Long-parent-heading-alpha-beta-gamma-suffix';
+  const names = ['Child-zero', exact36, 'Child-two', longName];
+  const up = { offsets: Uint32Array.of(0, 1, 1, 3, 3), targets: Uint32Array.of(1, 1, 3) };
+  const travels: number[] = [], cues: number[] = [];
+  let card!: ConnectionCard;
+  const host: CardHost = {
+    name: n => names[n]!, color: () => 'red',
+    groups: () => ({ groups: [{ type: 'links', out: true, nodes: [1] }], direct: 1 }),
+    up, isolated: () => false, act() {},
+    travel: n => { travels.push(n); card.show(n); },
+    cue: n => cues.push(n),
+    close() {},
+  };
+  const root = new El('div');
+  card = new ConnectionCard(root as unknown as HTMLElement, host);
+  card.show(0);
+
+  // Single parent: singular label, exact 36-char name is not truncated, full aria-label and title.
+  const bar = root.find('graph-ng-card-parents')[0]!;
+  expect(bar.children).toHaveLength(2);
+  expect(bar.children[0]!.tagName).toBe('span');
+  expect(bar.children[0]!.textContent).toBe('Parent');
+  const btn = bar.children[1]!;
+  expect(btn.tagName).toBe('button');
+  expect(btn.className).toBe('graph-ng-card-parent');
+  expect(btn.textContent).toBe(exact36);
+  expect(btn.title).toBe(exact36);
+  expect(btn.attrs['aria-label']).toBe('Parent: ' + exact36);
+
+  // Hover and focus cue the parent; mouseleave and blur clear the cue.
+  cues.length = 0;
+  btn.onmouseenter!(); btn.onmouseleave!(); btn.focus(); btn.onblur!();
+  expect(cues).toEqual([1, -1, 1, -1]);
+
+  // Clicking a visible parent travels to it and enables Back history to return to the child.
+  btn.focus(); btn.click();
+  expect(travels).toEqual([1]);
+  expect(card.node).toBe(1);
+  expect(card.history.items).toEqual([0, 1]);
+  expect(card.history.at).toBe(1);
+  expect(root.contains(El.active)).toBe(true);
+  expect(root.find('graph-ng-card-parents')).toHaveLength(0);
+  const back = root.tag('button').find(b => b.attrs['aria-label'] === 'Back')!;
+  expect(back.disabled).toBe(false);
+  back.click();
+  expect(travels).toEqual([1, 0]);
+  expect(card.node).toBe(0);
+  expect(card.history.items).toEqual([0, 1]);
+  expect(card.history.at).toBe(0);
+
+  // Multiple parents: plural label, >36-char name middle-truncated to 36 code points with full tooltip and aria-label.
+  card.show(2);
+  const multi = root.find('graph-ng-card-parents')[0]!;
+  expect(multi.children).toHaveLength(3);
+  expect(multi.children[0]!.textContent).toBe('Parents');
+  const btns = multi.find('graph-ng-card-parent');
+  expect(btns).toHaveLength(2);
+  expect(btns.every(b => b.tagName === 'button')).toBe(true);
+  const second = btns[1]!;
+  expect(Array.from(second.textContent).length).toBe(36);
+  expect(second.textContent).toContain('…');
+  expect(second.textContent.startsWith('Long-parent-headin')).toBe(true);
+  expect(second.textContent.endsWith('beta-gamma-suffix')).toBe(true);
+  expect(second.title).toBe(longName);
+  expect(second.attrs['aria-label']).toBe('Parent: ' + longName);
+  cues.length = 0;
+  second.onmouseenter!(); second.onmouseleave!(); second.focus(); second.onblur!();
+  expect(cues).toEqual([3, -1, 3, -1]);
+  travels.length = 0;
+  second.click();
+  expect(travels).toEqual([3]);
+  expect(card.node).toBe(3);
+});
+
+test('card parent header remains visible and clickable on empty cards and collapsed large hubs', () => {
+  const emptyUp = { offsets: Uint32Array.of(0, 1, 1), targets: Uint32Array.of(1) };
+  const empty = rig(0, { up: emptyUp, name: n => n ? 'Root-topic' : 'Leaf-note', groups: () => ({ groups: [], direct: 0 }) });
+  expect(empty.root.find('graph-ng-card-empty')).toHaveLength(1);
+  expect(empty.root.find('graph-ng-navigator')).toHaveLength(0);
+  expect(empty.rows()).toHaveLength(0);
+  const emptyBar = empty.root.find('graph-ng-card-parents')[0]!;
+  expect(empty.root.children.indexOf(emptyBar)).toBeLessThan(empty.root.children.indexOf(empty.root.find('graph-ng-card-primary')[0]!));
+  expect(emptyBar.children[0]!.textContent).toBe('Parent');
+  const emptyBtn = emptyBar.find('graph-ng-card-parent')[0]!;
+  expect(emptyBtn.tagName).toBe('button');
+  expect(emptyBtn.textContent).toBe('Root-topic');
+  expect(emptyBtn.attrs['aria-label']).toBe('Parent: Root-topic');
+  emptyBtn.click();
+  expect(empty.calls).toEqual(['travel 1']);
+
+  const scoped = rig(0, { up: emptyUp, groups: () => ({ groups: [], direct: 0, hidden: true }) });
+  expect(scoped.root.find('graph-ng-card-empty')[0]!.text).toBe('No connections in this view');
+  expect(scoped.root.find('graph-ng-card-parents')[0]!.tag('button')).toHaveLength(1);
+
+  // Over 50 connections across multiple groups: sections start collapsed, yet header parent button stays visible.
+  const hubOffsets = new Uint32Array(122).fill(1);
+  hubOffsets[0] = 0;
+  const hub = rig(120, { up: { offsets: hubOffsets, targets: Uint32Array.of(99) } });
+  expect(hub.rows()).toHaveLength(0);
+  expect(hub.list.find('graph-ng-connection-group').every(g => g.attrs['aria-expanded'] === 'false')).toBe(true);
+  const hubBar = hub.root.find('graph-ng-card-parents')[0]!;
+  expect(hub.root.children.indexOf(hubBar)).toBeLessThan(hub.root.children.indexOf(hub.root.find('graph-ng-navigator')[0]!));
+  const hubBtn = hubBar.find('graph-ng-card-parent')[0]!;
+  expect(hubBtn.tagName).toBe('button');
+  expect(hubBtn.textContent).toBe('ID-99');
+  expect(hubBtn.attrs['aria-label']).toBe('Parent: ID-99');
+  hubBtn.click();
+  expect(hub.calls).toEqual(['travel 99']);
+});
+
+test('card parent header renders hidden parents as non-interactive spans and supports mixed visibility', () => {
+  const longHidden = 'Filtered-out-parent-container-prefix-ending-here';
+  const cues: number[] = [];
+  const r1 = rig(0, {
+    up: { offsets: Uint32Array.of(0, 1, 1), targets: Uint32Array.of(1) },
+    name: n => n === 1 ? longHidden : 'Child',
+    visible: p => p !== 1,
+    cue: n => cues.push(n),
+  });
+  cues.length = 0;
+  const bar1 = r1.root.find('graph-ng-card-parents')[0]!;
+  expect(bar1.children).toHaveLength(2);
+  expect(bar1.children[0]!.textContent).toBe('Parent');
+  expect(bar1.tag('button')).toHaveLength(0);
+  const span = bar1.children[1]!;
+  expect(span.tagName).toBe('span');
+  expect(span.className).toBe('graph-ng-card-parent is-hidden');
+  expect(span.textContent.endsWith(' (hidden)')).toBe(true);
+  expect(span.textContent).toContain('…');
+  expect(Array.from(span.textContent.slice(0, -' (hidden)'.length)).length).toBe(36);
+  expect(span.title).toBe(longHidden + ' (hidden)');
+  expect(span.attrs['aria-label']).toBeUndefined();
+  expect(span.onclick).toBeUndefined();
+  expect(span.onmouseenter).toBeUndefined();
+  expect(span.onmouseleave).toBeUndefined();
+  expect(span.onfocus).toBeUndefined();
+  expect(span.onblur).toBeUndefined();
+  span.click(); span.focus();
+  expect(r1.calls).toEqual([]);
+  expect(cues).toEqual([]);
+
+  // Mixed visibility: 1 visible parent and 1 hidden parent render plural label, 1 button and 1 hidden span.
+  const mixedCues: number[] = [];
+  const r2 = rig(0, {
+    up: { offsets: Uint32Array.of(0, 2, 2, 2), targets: Uint32Array.of(1, 2) },
+    name: n => ['Child', 'Visible-parent', 'Filtered-parent'][n]!,
+    visible: p => p === 1,
+    cue: n => mixedCues.push(n),
+  });
+  mixedCues.length = 0;
+  const bar2 = r2.root.find('graph-ng-card-parents')[0]!;
+  expect(bar2.children).toHaveLength(3);
+  expect(bar2.children[0]!.textContent).toBe('Parents');
+  expect(bar2.tag('button')).toHaveLength(1);
+  const visibleBtn = bar2.tag('button')[0]!;
+  expect(visibleBtn.className).toBe('graph-ng-card-parent');
+  expect(visibleBtn.textContent).toBe('Visible-parent');
+  expect(visibleBtn.title).toBe('Visible-parent');
+  expect(visibleBtn.attrs['aria-label']).toBe('Parent: Visible-parent');
+  const hiddenSpans = bar2.find('graph-ng-card-parent is-hidden');
+  expect(hiddenSpans).toHaveLength(1);
+  const hiddenSpan = hiddenSpans[0]!;
+  expect(hiddenSpan.tagName).toBe('span');
+  expect(hiddenSpan.textContent).toBe('Filtered-parent (hidden)');
+  expect(hiddenSpan.title).toBe('Filtered-parent (hidden)');
+  expect(hiddenSpan.onclick).toBeUndefined();
+  hiddenSpan.click(); hiddenSpan.focus();
+  expect(r2.calls).toEqual([]);
+  expect(mixedCues).toEqual([]);
+  visibleBtn.onmouseenter!(); visibleBtn.onmouseleave!(); visibleBtn.click();
+  expect(mixedCues).toEqual([1, -1]);
+  expect(r2.calls).toEqual(['travel 1']);
+});
+
+test('card omits the parent header when up is absent or the node has no declared parents', () => {
+  expect(rig(2, { up: undefined }).root.find('graph-ng-card-parents')).toHaveLength(0);
+  const withUp = rig(0, { up: { offsets: Uint32Array.of(0, 0, 1, 1), targets: Uint32Array.of(0) } });
+  expect(withUp.root.find('graph-ng-card-parents')).toHaveLength(0);
+  withUp.card.show(1);
+  expect(withUp.root.find('graph-ng-card-parents')).toHaveLength(1);
+  withUp.card.show(2);
+  expect(withUp.root.find('graph-ng-card-parents')).toHaveLength(0);
+  withUp.card.show(0);
+  expect(withUp.root.find('graph-ng-card-parents')).toHaveLength(0);
+});
+
+test('card parent header treats untrusted parent names as text only for visible and hidden chips', () => {
+  const payload = '<img src=x onerror=alert(1)>';
+  const r = rig(0, {
+    up: { offsets: Uint32Array.of(0, 2, 2, 2), targets: Uint32Array.of(1, 2) },
+    name: n => n ? payload : 'Anchor',
+    visible: p => p === 1,
+  });
+  const bar = r.root.find('graph-ng-card-parents')[0]!;
+  const btn = bar.tag('button')[0]!;
+  const hiddenSpan = bar.find('graph-ng-card-parent is-hidden')[0]!;
+  expect(bar.tag('img')).toHaveLength(0);
+  expect(btn.children).toHaveLength(0);
+  expect(btn.text).toBe(payload);
+  expect(btn.textContent).toBe(payload);
+  expect(btn.title).toBe(payload);
+  expect(btn.attrs['aria-label']).toBe('Parent: ' + payload);
+  expect(hiddenSpan.children).toHaveLength(0);
+  expect(hiddenSpan.text).toBe(payload + ' (hidden)');
+  expect(hiddenSpan.textContent).toBe(payload + ' (hidden)');
+  expect(hiddenSpan.title).toBe(payload + ' (hidden)');
+});
+
+test('card parent header bounds-checks short offsets, expands past 8 with focus preservation, and resets on node switch', () => {
+  const shortUp = rig(2, { up: { offsets: Uint32Array.of(0, 1), targets: Uint32Array.of(0) } });
+  shortUp.card.show(1);
+  expect(shortUp.root.find('graph-ng-card-parents')).toHaveLength(0);
+
+  // Nodes 0 and 12 each declare 11 parents (1..11) so switching nodes verifies the limit resets to 8.
+  const eleven = Array.from({ length: 11 }, (_, i) => i + 1);
+  const targets = Uint32Array.from([...eleven, ...eleven]);
+  const offsets = new Uint32Array(14);
+  offsets.fill(11, 1, 13);
+  offsets[13] = 22;
+  const capped = rig(0, { up: { offsets, targets }, name: n => n === 0 || n === 12 ? `Anchor-${n}` : `Parent-${n}` });
+
+  const bar = capped.root.find('graph-ng-card-parents')[0]!;
+  expect(bar.children[0]!.textContent).toBe('Parents');
+  expect(bar.children.some(c => c.textContent.startsWith('+'))).toBe(false);
+  const initialButtons = bar.tag('button');
+  expect(initialButtons.map(b => b.textContent)).toEqual([...Array.from({ length: 8 }, (_, i) => `Parent-${i + 1}`), 'Show 3 more']);
+  const showMore = initialButtons.at(-1)!;
+  expect(showMore.className).toBe('graph-ng-card-parent');
+  expect(showMore.attrs['aria-label']).toBe('Show more parents');
+
+  // Clicking Show 3 more reveals all 11 parents, removes the Show more button, restores focus, and keeps scrollTop.
+  capped.root.scrollTop = 37;
+  showMore.focus();
+  showMore.click();
+  const expanded = capped.root.find('graph-ng-card-parents')[0]!;
+  const expandedButtons = expanded.tag('button');
+  expect(expandedButtons.map(b => b.textContent)).toEqual(Array.from({ length: 11 }, (_, i) => `Parent-${i + 1}`));
+  expect(expandedButtons.some(b => b.textContent.includes('Show '))).toBe(false);
+  expect(El.active).toBe(expandedButtons[8]!);
+  expect(El.active!.textContent).toBe('Parent-9');
+  expect(capped.root.scrollTop).toBe(37);
+
+  // Switching to another node resets the parent limit back to 8.
+  capped.card.show(12);
+  const switched = capped.root.find('graph-ng-card-parents')[0]!;
+  expect(switched.tag('button').map(b => b.textContent)).toEqual([...Array.from({ length: 8 }, (_, i) => `Parent-${i + 1}`), 'Show 3 more']);
+  capped.card.show(0);
+  expect(capped.root.find('graph-ng-card-parents')[0]!.tag('button').map(b => b.textContent)).toEqual([...Array.from({ length: 8 }, (_, i) => `Parent-${i + 1}`), 'Show 3 more']);
+});
+
+test('reverseHierarchy handles undefined/empty up, trees, multi-parent DAGs, out-of-bounds parents, and ascending child order', () => {
+  const sliceOf = (csr: { offsets: Uint32Array; targets: Uint32Array }, id: number) => [...csr.targets.subarray(csr.offsets[id], csr.offsets[id + 1])];
+
+  expect(reverseHierarchy(undefined)).toBeUndefined();
+  expect(reverseHierarchy({ offsets: Uint32Array.of(0, 0, 0), targets: new Uint32Array(0) })).toBeUndefined();
+
+  // Single-parent tree: 0 <- {1, 3}, 1 <- {2, 4}.
+  const tree = reverseHierarchy({ offsets: Uint32Array.of(0, 0, 1, 2, 3, 4), targets: Uint32Array.of(0, 1, 0, 1) })!;
+  expect([...tree.offsets]).toEqual([0, 2, 4, 4, 4, 4]);
+  expect([...tree.targets]).toEqual([1, 3, 2, 4]);
+  expect(sliceOf(tree, 0)).toEqual([1, 3]);
+  expect(sliceOf(tree, 1)).toEqual([2, 4]);
+  expect(sliceOf(tree, 2)).toEqual([]);
+  expect(sliceOf(tree, 3)).toEqual([]);
+  expect(sliceOf(tree, 4)).toEqual([]);
+
+  // Multi-parent DAG: 1 -> [0], 2 -> [1, 0], 3 -> [0, 1]; children stay in deterministic ascending node order.
+  const dag = reverseHierarchy({ offsets: Uint32Array.of(0, 0, 1, 3, 5), targets: Uint32Array.of(0, 1, 0, 0, 1) })!;
+  expect(sliceOf(dag, 0)).toEqual([1, 2, 3]);
+  expect(sliceOf(dag, 1)).toEqual([2, 3]);
+  expect(sliceOf(dag, 2)).toEqual([]);
+  expect(sliceOf(dag, 3)).toEqual([]);
+
+  // Out-of-bounds parent indices (>= n, including NONE) are ignored without corrupting offsets or targets.
+  const oob = reverseHierarchy({ offsets: Uint32Array.of(0, 2, 4, 6), targets: Uint32Array.of(3, 999, 0, NONE, 0, 4) })!;
+  expect([...oob.offsets]).toEqual([0, 2, 2, 2]);
+  expect([...oob.targets]).toEqual([1, 2]);
+
+  // All out-of-bounds targets produce empty targets and zeroed offsets cleanly.
+  const allOob = reverseHierarchy({ offsets: Uint32Array.of(0, 1, 2), targets: Uint32Array.of(2, 50) })!;
+  expect([...allOob.offsets]).toEqual([0, 0, 0]);
+  expect([...allOob.targets]).toEqual([]);
+});
+
+test('card ancestor breadcrumb: 1-hop vs multi-hop root-to-parent order, aria-labels, travel, and hidden mid-chain ancestor', () => {
+  // Chain: 3 (Leaf) -> 2 (Parent-node) -> 1 (Grandparent) -> 0 (Root).
+  const names = ['Root', 'Grandparent', 'Parent-node', 'Leaf'];
+  const up = { offsets: Uint32Array.of(0, 0, 1, 2, 3), targets: Uint32Array.of(0, 1, 2) };
+  const cues: number[] = [];
+  const r = rig(0, { up, name: n => names[n]!, cue: n => cues.push(n) });
+
+  // 1-hop single parent renders Parent heading and 1 chip with no separator.
+  r.card.show(1);
+  const oneHop = r.root.find('graph-ng-card-parents')[0]!;
+  expect(oneHop.children.map(c => c.textContent)).toEqual(['Parent', 'Root']);
+  expect(oneHop.find('graph-ng-card-sep')).toHaveLength(0);
+  expect(oneHop.tag('button')[0]!.attrs['aria-label']).toBe('Parent: Root');
+
+  // 3-hop single-parent chain renders Ancestors heading with aria-hidden › separators in root-to-parent order.
+  r.card.show(3);
+  const multiHop = r.root.find('graph-ng-card-parents')[0]!;
+  expect(multiHop.children.map(c => [c.tagName, c.textContent])).toEqual([
+    ['span', 'Ancestors'],
+    ['button', 'Root'],
+    ['span', '›'],
+    ['button', 'Grandparent'],
+    ['span', '›'],
+    ['button', 'Parent-node'],
+  ]);
+  const seps = multiHop.find('graph-ng-card-sep');
+  expect(seps).toHaveLength(2);
+  expect(seps.every(s => s.textContent === '›' && s.attrs['aria-hidden'] === 'true')).toBe(true);
+  const btns = multiHop.tag('button');
+  expect(btns.map(b => b.attrs['aria-label'])).toEqual(['Ancestor: Root', 'Ancestor: Grandparent', 'Parent: Parent-node']);
+
+  // Any ancestor chip cues on hover/focus and travels on click.
+  cues.length = 0;
+  btns[0]!.onmouseenter!(); btns[0]!.onmouseleave!(); btns[1]!.focus(); btns[1]!.onblur!();
+  expect(cues).toEqual([0, -1, 1, -1]);
+  btns[0]!.click();
+  btns[1]!.click();
+  btns[2]!.click();
+  expect(r.calls).toEqual(['travel 0', 'travel 1', 'travel 2']);
+
+  // Hidden ancestor in the middle renders as a non-clickable (hidden) span while visible ancestors stay clickable.
+  const hiddenCues: number[] = [];
+  const hidden = rig(0, { up, name: n => names[n]!, visible: id => id !== 1, cue: n => hiddenCues.push(n) });
+  hidden.card.show(3);
+  hiddenCues.length = 0;
+  const hiddenBar = hidden.root.find('graph-ng-card-parents')[0]!;
+  expect(hiddenBar.children.map(c => [c.tagName, c.className, c.textContent])).toEqual([
+    ['span', '', 'Ancestors'],
+    ['button', 'graph-ng-card-parent', 'Root'],
+    ['span', 'graph-ng-card-sep', '›'],
+    ['span', 'graph-ng-card-parent is-hidden', 'Grandparent (hidden)'],
+    ['span', 'graph-ng-card-sep', '›'],
+    ['button', 'graph-ng-card-parent', 'Parent-node'],
+  ]);
+  const hiddenSpan = hiddenBar.find('graph-ng-card-parent is-hidden')[0]!;
+  expect(hiddenSpan.title).toBe('Grandparent (hidden)');
+  expect(hiddenSpan.onclick).toBeUndefined();
+  expect(hiddenSpan.attrs['aria-label']).toBeUndefined();
+  hiddenSpan.click(); hiddenSpan.focus();
+  expect(hidden.calls).toEqual([]);
+  expect(hiddenCues).toEqual([]);
+  const visibleBtns = hiddenBar.tag('button');
+  expect(visibleBtns.map(b => b.attrs['aria-label'])).toEqual(['Ancestor: Root', 'Parent: Parent-node']);
+  visibleBtns[0]!.click();
+  visibleBtns[1]!.click();
+  expect(hidden.calls).toEqual(['travel 0', 'travel 2']);
+});
+
+test('card ancestor breadcrumb enforces 8-level cap, cycle safety, branching guard, and multi-parent flat row', () => {
+  // 10-level chain: 10 -> 9 -> ... -> 1 -> 0.
+  const chainOffsets = Uint32Array.from({ length: 12 }, (_, i) => i === 0 ? 0 : i - 1);
+  const chainTargets = Uint32Array.from({ length: 10 }, (_, i) => i);
+  const deep = rig(0, { up: { offsets: chainOffsets, targets: chainTargets }, name: n => `N-${n}` });
+
+  // Focus 10 has 10 ancestors: caps at 8 (N-2..N-9) with a leading aria-hidden ellipsis.
+  deep.card.show(10);
+  const cappedBar = deep.root.find('graph-ng-card-parents')[0]!;
+  expect(cappedBar.children[0]!.textContent).toBe('Ancestors');
+  expect(cappedBar.children[1]!.tagName).toBe('span');
+  expect(cappedBar.children[1]!.className).toBe('graph-ng-card-sep');
+  expect(cappedBar.children[1]!.textContent).toBe('…');
+  expect(cappedBar.children[1]!.attrs['aria-hidden']).toBe('true');
+  const deepBtns = cappedBar.tag('button');
+  expect(deepBtns.map(b => b.textContent)).toEqual(['N-2', 'N-3', 'N-4', 'N-5', 'N-6', 'N-7', 'N-8', 'N-9']);
+  expect(deepBtns.map(b => b.attrs['aria-label'])).toEqual([
+    'Ancestor: N-2', 'Ancestor: N-3', 'Ancestor: N-4', 'Ancestor: N-5',
+    'Ancestor: N-6', 'Ancestor: N-7', 'Ancestor: N-8', 'Parent: N-9',
+  ]);
+  const deepSeps = cappedBar.find('graph-ng-card-sep');
+  expect(deepSeps.map(s => s.textContent)).toEqual(['…', '›', '›', '›', '›', '›', '›', '›']);
+  expect(deepSeps.every(s => s.attrs['aria-hidden'] === 'true')).toBe(true);
+
+  // Exact 8-level chain (focus 8 -> 7..0): renders all 8 ancestors with NO leading ellipsis.
+  deep.card.show(8);
+  const exact8 = deep.root.find('graph-ng-card-parents')[0]!;
+  expect(exact8.tag('button').map(b => b.textContent)).toEqual(['N-0', 'N-1', 'N-2', 'N-3', 'N-4', 'N-5', 'N-6', 'N-7']);
+  expect(exact8.find('graph-ng-card-sep').map(s => s.textContent)).toEqual(['›', '›', '›', '›', '›', '›', '›']);
+
+  // Cycle safety: 2-node cycle A (0) -> B (1) -> A (0) terminates cleanly with no duplicate chips.
+  const cyc2 = rig(0, { up: { offsets: Uint32Array.of(0, 1, 2), targets: Uint32Array.of(1, 0) }, name: n => ['A', 'B'][n]! });
+  const cyc2Bar = cyc2.root.find('graph-ng-card-parents')[0]!;
+  expect(cyc2Bar.children.map(c => c.textContent)).toEqual(['Parent', 'B']);
+  expect(cyc2Bar.find('graph-ng-card-sep')).toHaveLength(0);
+
+  // Cycle safety: 3-node lasso A (0) -> B (1) -> C (2) -> B (1) terminates at C without repeating B.
+  const cyc3 = rig(0, { up: { offsets: Uint32Array.of(0, 1, 2, 3), targets: Uint32Array.of(1, 2, 1) }, name: n => ['A', 'B', 'C'][n]! });
+  const cyc3Bar = cyc3.root.find('graph-ng-card-parents')[0]!;
+  expect(cyc3Bar.children.map(c => c.textContent)).toEqual(['Ancestors', 'C', '›', 'B']);
+
+  // Cycle safety: 9-node cycle (0 -> 1 -> ... -> 8 -> 0) renders 8 unique ancestors and omits ellipsis because next parent is already seen.
+  const cyc9 = rig(0, {
+    up: { offsets: Uint32Array.from({ length: 10 }, (_, i) => i), targets: Uint32Array.of(1, 2, 3, 4, 5, 6, 7, 8, 0) },
+    name: n => `C-${n}`,
+  });
+  const cyc9Bar = cyc9.root.find('graph-ng-card-parents')[0]!;
+  expect(cyc9Bar.tag('button').map(b => b.textContent)).toEqual(['C-8', 'C-7', 'C-6', 'C-5', 'C-4', 'C-3', 'C-2', 'C-1']);
+  expect(cyc9Bar.find('graph-ng-card-sep').some(s => s.textContent === '…')).toBe(false);
+
+  // Branching guard 1: focus 0 has 1 parent P (1), P has 2 parents G1 (2), G2 (3) -> stops at P.
+  const branch1 = rig(0, {
+    up: { offsets: Uint32Array.of(0, 1, 3, 3, 3), targets: Uint32Array.of(1, 2, 3) },
+    name: n => ['Focus', 'P', 'G1', 'G2'][n]!,
+  });
+  const branch1Bar = branch1.root.find('graph-ng-card-parents')[0]!;
+  expect(branch1Bar.children.map(c => c.textContent)).toEqual(['Parent', 'P']);
+  expect(branch1Bar.find('graph-ng-card-sep')).toHaveLength(0);
+  expect(branch1Bar.tag('button')[0]!.attrs['aria-label']).toBe('Parent: P');
+
+  // Branching guard 2: focus 0 -> P (1) -> G (2), G has 2 parents GG1 (3), GG2 (4) -> shows G › P and stops at G.
+  const branch2 = rig(0, {
+    up: { offsets: Uint32Array.of(0, 1, 2, 4, 4, 4), targets: Uint32Array.of(1, 2, 3, 4) },
+    name: n => ['Focus', 'P', 'G', 'GG1', 'GG2'][n]!,
+  });
+  const branch2Bar = branch2.root.find('graph-ng-card-parents')[0]!;
+  expect(branch2Bar.children.map(c => c.textContent)).toEqual(['Ancestors', 'G', '›', 'P']);
+  expect(branch2Bar.tag('button').map(b => b.attrs['aria-label'])).toEqual(['Ancestor: G', 'Parent: P']);
+
+  // Multi-parent focus node (>1 direct parents) stays on flat Parents row with no › separators even if a parent has a single parent.
+  const multi = rig(0, {
+    up: { offsets: Uint32Array.of(0, 2, 3, 3, 3), targets: Uint32Array.of(1, 2, 3) },
+    name: n => ['Focus', 'P1', 'P2', 'GP'][n]!,
+  });
+  const multiBar = multi.root.find('graph-ng-card-parents')[0]!;
+  expect(multiBar.children.map(c => c.textContent)).toEqual(['Parents', 'P1', 'P2']);
+  expect(multiBar.find('graph-ng-card-sep')).toHaveLength(0);
+  expect(multiBar.tag('button').map(b => b.attrs['aria-label'])).toEqual(['Parent: P1', 'Parent: P2']);
+});
+
+test('card children section: singular and plural labels, cues, travel, hidden children, empty cards, and collapsed hubs', () => {
+  expect(rig(2, { down: undefined }).root.find('graph-ng-card-children')).toHaveLength(0);
+
+  // Node 0 has 1 child (1); node 1 has 2 children (2 visible, 3 hidden); node 2 has 0 children.
+  const names = ['Root', 'Mid', 'Visible-child', 'Filtered-child-with-a-very-long-name-exceeding-36'];
+  const down = { offsets: Uint32Array.of(0, 1, 3, 3, 3), targets: Uint32Array.of(1, 2, 3) };
+  const travels: number[] = [], cues: number[] = [];
+  let card!: ConnectionCard;
+  const host: CardHost = {
+    name: n => names[n]!, color: () => 'red',
+    groups: () => ({ groups: [{ type: 'links', out: true, nodes: [1] }], direct: 1 }),
+    down, visible: n => n !== 3, isolated: () => false, act() {},
+    travel: n => { travels.push(n); card.show(n); },
+    cue: n => cues.push(n),
+    close() {},
+  };
+  const root = new El('div');
+  card = new ConnectionCard(root as unknown as HTMLElement, host);
+  card.show(0);
+
+  // Single child: singular heading, clickable button with hover/focus cues and travel.
+  const singleBar = root.find('graph-ng-card-children')[0]!;
+  expect(singleBar.children.map(c => c.textContent)).toEqual(['Child', 'Mid']);
+  const singleBtn = singleBar.tag('button')[0]!;
+  expect(singleBtn.className).toBe('graph-ng-card-parent');
+  expect(singleBtn.attrs['aria-label']).toBe('Child: Mid');
+  expect(singleBtn.title).toBe('Mid');
+  cues.length = 0;
+  singleBtn.onmouseenter!(); singleBtn.onmouseleave!(); singleBtn.focus(); singleBtn.onblur!();
+  expect(cues).toEqual([1, -1, 1, -1]);
+  singleBtn.click();
+  expect(travels).toEqual([1]);
+  expect(card.node).toBe(1);
+
+  // Multiple children with mixed visibility: Children heading, 1 visible button, 1 non-clickable (hidden) span.
+  const multiBar = root.find('graph-ng-card-children')[0]!;
+  expect(multiBar.children[0]!.textContent).toBe('Children');
+  expect(multiBar.tag('button')).toHaveLength(1);
+  const visChild = multiBar.tag('button')[0]!;
+  expect(visChild.textContent).toBe('Visible-child');
+  expect(visChild.attrs['aria-label']).toBe('Child: Visible-child');
+  const hiddenChild = multiBar.find('graph-ng-card-parent is-hidden')[0]!;
+  expect(hiddenChild.tagName).toBe('span');
+  expect(hiddenChild.textContent.endsWith(' (hidden)')).toBe(true);
+  expect(hiddenChild.textContent).toContain('…');
+  expect(Array.from(hiddenChild.textContent.slice(0, -' (hidden)'.length)).length).toBe(36);
+  expect(hiddenChild.title).toBe(names[3]! + ' (hidden)');
+  expect(hiddenChild.onclick).toBeUndefined();
+  expect(hiddenChild.attrs['aria-label']).toBeUndefined();
+  cues.length = 0; travels.length = 0;
+  hiddenChild.click(); hiddenChild.focus();
+  expect(cues).toEqual([]); expect(travels).toEqual([]);
+
+  // Travelling to leaf node 2 omits the children bar.
+  visChild.click();
+  expect(travels).toEqual([2]);
+  expect(root.find('graph-ng-card-children')).toHaveLength(0);
+
+  // Parent node with 0 web edges (direct === 0) still renders Children above primary actions.
+  const emptyDown = { offsets: Uint32Array.of(0, 2, 2, 2), targets: Uint32Array.of(1, 2) };
+  const empty = rig(0, { down: emptyDown, name: n => n ? `Sub-${n}` : 'Container', groups: () => ({ groups: [], direct: 0 }) });
+  expect(empty.root.find('graph-ng-card-empty')).toHaveLength(1);
+  expect(empty.root.find('graph-ng-navigator')).toHaveLength(0);
+  const emptyChildren = empty.root.find('graph-ng-card-children')[0]!;
+  expect(empty.root.children.indexOf(emptyChildren)).toBeLessThan(empty.root.children.indexOf(empty.root.find('graph-ng-card-primary')[0]!));
+  expect(emptyChildren.children[0]!.textContent).toBe('Children');
+  expect(emptyChildren.tag('button').map(b => b.textContent)).toEqual(['Sub-1', 'Sub-2']);
+  emptyChildren.tag('button')[1]!.click();
+  expect(empty.calls).toEqual(['travel 2']);
+
+  // Collapsed 120-connection hub still renders Children above the navigator.
+  const hubOffsets = new Uint32Array(122).fill(2);
+  hubOffsets[0] = 0;
+  const hub = rig(120, { down: { offsets: hubOffsets, targets: Uint32Array.of(7, 42) } });
+  expect(hub.rows()).toHaveLength(0);
+  expect(hub.list.find('graph-ng-connection-group').every(g => g.attrs['aria-expanded'] === 'false')).toBe(true);
+  const hubChildren = hub.root.find('graph-ng-card-children')[0]!;
+  expect(hub.root.children.indexOf(hubChildren)).toBeLessThan(hub.root.children.indexOf(hub.root.find('graph-ng-navigator')[0]!));
+  expect(hubChildren.tag('button').map(b => b.textContent)).toEqual(['ID-7', 'ID-42']);
+  hubChildren.tag('button')[0]!.click();
+  expect(hub.calls).toEqual(['travel 7']);
+});
+
+test('card children section paginates in batches of 50 with focus preservation, scroll retention, and reset on node switch', () => {
+  // Nodes 0 and 61 each have 60 children (1..60): 8 initially + Show 50 more -> 58 + Show 2 more -> all 60.
+  const sixty = Array.from({ length: 60 }, (_, i) => i + 1);
+  const targets = Uint32Array.from([...sixty, ...sixty]);
+  const offsets = new Uint32Array(63);
+  offsets.fill(60, 1, 62);
+  offsets[62] = 120;
+  const r = rig(0, { down: { offsets, targets }, name: n => n === 0 || n === 61 ? `Parent-${n}` : `Child-${n}` });
+
+  const bar0 = r.root.find('graph-ng-card-children')[0]!;
+  expect(bar0.children[0]!.textContent).toBe('Children');
+  expect(bar0.tag('button').map(b => b.textContent)).toEqual([...Array.from({ length: 8 }, (_, i) => `Child-${i + 1}`), 'Show 50 more']);
+  const more1 = bar0.tag('button').at(-1)!;
+  expect(more1.attrs['aria-label']).toBe('Show more children');
+
+  // First click reveals 58 children + Show 2 more, focuses Child-9, and preserves scrollTop.
+  r.root.scrollTop = 55;
+  more1.focus();
+  more1.click();
+  const bar1 = r.root.find('graph-ng-card-children')[0]!;
+  const btns1 = bar1.tag('button');
+  expect(btns1.map(b => b.textContent)).toEqual([...Array.from({ length: 58 }, (_, i) => `Child-${i + 1}`), 'Show 2 more']);
+  expect(El.active).toBe(btns1[8]!);
+  expect(El.active!.textContent).toBe('Child-9');
+  expect(r.root.scrollTop).toBe(55);
+
+  // Second click reveals all 60 children, removes Show more, and focuses Child-59.
+  const more2 = btns1.at(-1)!;
+  more2.focus();
+  more2.click();
+  const bar2 = r.root.find('graph-ng-card-children')[0]!;
+  const btns2 = bar2.tag('button');
+  expect(btns2.map(b => b.textContent)).toEqual(Array.from({ length: 60 }, (_, i) => `Child-${i + 1}`));
+  expect(btns2.some(b => b.textContent.includes('Show '))).toBe(false);
+  expect(El.active).toBe(btns2[58]!);
+  expect(El.active!.textContent).toBe('Child-59');
+  expect(r.root.scrollTop).toBe(55);
+
+  // Switching to another node resets the child limit back to 8.
+  r.card.show(61);
+  expect(r.root.find('graph-ng-card-children')[0]!.tag('button').map(b => b.textContent)).toEqual([...Array.from({ length: 8 }, (_, i) => `Child-${i + 1}`), 'Show 50 more']);
+  r.card.show(0);
+  expect(r.root.find('graph-ng-card-children')[0]!.tag('button').map(b => b.textContent)).toEqual([...Array.from({ length: 8 }, (_, i) => `Child-${i + 1}`), 'Show 50 more']);
+
+  // Focus fallback when all newly revealed children are hidden: focuses the last visible button.
+  const tenTargets = Uint32Array.from({ length: 10 }, (_, i) => i + 1);
+  const tenOffsets = new Uint32Array(12).fill(10);
+  tenOffsets[0] = 0;
+  const tailHidden = rig(0, {
+    down: { offsets: tenOffsets, targets: tenTargets },
+    name: n => n ? `Child-${n}` : 'Root',
+    visible: n => n <= 8,
+  });
+  const thMore = tailHidden.root.find('graph-ng-card-children')[0]!.tag('button').at(-1)!;
+  expect(thMore.textContent).toBe('Show 2 more');
+  thMore.focus();
+  thMore.click();
+  const thBar = tailHidden.root.find('graph-ng-card-children')[0]!;
+  expect(thBar.tag('button')).toHaveLength(8);
+  expect(thBar.find('graph-ng-card-parent is-hidden')).toHaveLength(2);
+  expect(El.active).toBe(thBar.tag('button')[7]!);
+  expect(El.active!.textContent).toBe('Child-8');
+});
+
+test('card hierarchy bounds-checks short down.offsets and keeps ancestor breadcrumbs and children chips text-only', () => {
+  const shortDown = rig(2, { down: { offsets: Uint32Array.of(0, 1), targets: Uint32Array.of(0) } });
+  shortDown.card.show(1);
+  expect(shortDown.root.find('graph-ng-card-children')).toHaveLength(0);
+
+  // Focus 0 has ancestor chain 0 -> 1 (visible) -> 2 (hidden) -> 3 (visible) and children 4 (visible), 5 (hidden).
+  const payload = '<img src=x onerror=alert(1)>';
+  const r = rig(0, {
+    up: { offsets: Uint32Array.of(0, 1, 2, 3, 3, 3, 3), targets: Uint32Array.of(1, 2, 3) },
+    down: { offsets: Uint32Array.of(0, 2, 2, 2, 2, 2, 2), targets: Uint32Array.of(4, 5) },
+    name: n => n ? payload : 'Anchor',
+    visible: id => id !== 2 && id !== 5,
+  });
+
+  const upBar = r.root.find('graph-ng-card-parents')[0]!;
+  expect(upBar.tag('img')).toHaveLength(0);
+  const upBtns = upBar.tag('button');
+  expect(upBtns).toHaveLength(2);
+  expect(upBtns[0]!.children).toHaveLength(0);
+  expect(upBtns[0]!.text).toBe(payload);
+  expect(upBtns[0]!.title).toBe(payload);
+  expect(upBtns[0]!.attrs['aria-label']).toBe('Ancestor: ' + payload);
+  expect(upBtns[1]!.children).toHaveLength(0);
+  expect(upBtns[1]!.text).toBe(payload);
+  expect(upBtns[1]!.title).toBe(payload);
+  expect(upBtns[1]!.attrs['aria-label']).toBe('Parent: ' + payload);
+  const hiddenAncestor = upBar.find('graph-ng-card-parent is-hidden')[0]!;
+  expect(hiddenAncestor.children).toHaveLength(0);
+  expect(hiddenAncestor.text).toBe(payload + ' (hidden)');
+  expect(hiddenAncestor.title).toBe(payload + ' (hidden)');
+
+  const downBar = r.root.find('graph-ng-card-children')[0]!;
+  expect(downBar.tag('img')).toHaveLength(0);
+  const downBtns = downBar.tag('button');
+  expect(downBtns).toHaveLength(1);
+  expect(downBtns[0]!.children).toHaveLength(0);
+  expect(downBtns[0]!.text).toBe(payload);
+  expect(downBtns[0]!.title).toBe(payload);
+  expect(downBtns[0]!.attrs['aria-label']).toBe('Child: ' + payload);
+  const hiddenChild = downBar.find('graph-ng-card-parent is-hidden')[0]!;
+  expect(hiddenChild.children).toHaveLength(0);
+  expect(hiddenChild.text).toBe(payload + ' (hidden)');
+  expect(hiddenChild.title).toBe(payload + ' (hidden)');
 });

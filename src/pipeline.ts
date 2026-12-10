@@ -6,9 +6,8 @@ import type { BinaryGeneration, GenerationMeta } from './core/binary-layout';
 import type { RenderProjection } from './render-projection';
 import type { GroupProjection } from './core/group-projection';
 import type { ExploreResult, ExploreView } from './core/explore';
-import type { EngineStatus, EngineTiming, LayoutEnginePreference } from './layout-engine-policy';
-export const LAYOUT_PRODUCER = 'graph-ng-fa2@2';
-export const layoutProducer = (engine?: LayoutEnginePreference) => engine === 'graphics' ? 'graph-ng-fa2@4-webgpu' : LAYOUT_PRODUCER;
+import { LAYOUT_PRODUCER, layoutProducer, evaluation, type EngineStatus, type EngineTiming, type LayoutEnginePreference } from './layout-engine-policy';
+export { LAYOUT_PRODUCER, layoutProducer, evaluation };
 export interface PipelineConfig { layoutEngine?: LayoutEnginePreference; engineChoices?: EngineTiming[]; declaration: GraphDeclaration; layout: LayoutOptions; source: string; groupLevel: number; predicate?: Predicate; view?: ExploreView; facetValues?: number; streamEveryIterations: number }
 export type PipelineRequest =
   | { kind: 'external'; bytes: Uint8Array; maxBytes: number; limits: { groups: number; pairs: number; carriers: number } }
@@ -26,8 +25,7 @@ export type PipelineRequest =
   | { kind: 'search'; query: string; visible: Uint8Array; budgetMs?: number }
   | { kind: 'contributions'; pair: string; offset: number; count: number; view: number }
   | { kind: 'relationships'; edges: number[] };
-/** Cancellable, latest-wins evaluations: a newer request of the same kind supersedes the older. */
-export const evaluation = (r: { kind: string }): r is Extract<PipelineRequest, { kind: 'expression-count' | 'explore' | 'search' }> => r.kind === 'expression-count' || r.kind === 'explore' || r.kind === 'search';
+
 export interface ProjectResult { exactSaved: boolean; invalidSaved?: GenerationMeta; meta: GenerationMeta; nodes: number; edges: number; unresolved: number; quarantined: { path: string; id: string }[]; dropped?: Record<string, EdgeRuleCounts>; missed?: string[][]; rows?: number; ruleNotes?: Record<string, number> }
 /** Per edge rule: drawn relationships and those dropped (missing target, duplicate ID, relationship note drawn as a line). */
 export interface EdgeRuleCounts { drawn: number; missing: number; excluded: number; lines: number }

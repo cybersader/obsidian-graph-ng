@@ -114,7 +114,9 @@ export function canonical(v: unknown): string {
   if (Array.isArray(v)) return `[${v.map(canonical).join(',')}]`;
   return `{${Object.keys(v).sort().map(k => `${JSON.stringify(k)}:${canonical((v as Record<string, unknown>)[k])}`).join(',')}}`;
 }
-export const digest = (v: unknown): Promise<string> => sha256(new TextEncoder().encode(canonical(v)));
+export const utf8 = new TextEncoder();
+export const utf8Decode = new TextDecoder('utf-8', { fatal: true });
+export const digest = (v: unknown): Promise<string> => sha256(utf8.encode(canonical(v)));
 
 function validateFolderPath(value: unknown): asserts value is FolderPath {
   if (Array.isArray(value)) {

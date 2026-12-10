@@ -1,4 +1,4 @@
-import { fail, isInt, isObj } from "./core/declaration";
+import { fail, isInt, isObj, utf8 } from "./core/declaration";
 import { LAYOUT_ENGINES } from './layout-engine-policy';
 import { PERFORMANCE_MODES } from './performance';
 import { deviceDefaults, type DevicePreferences } from './device-performance';
@@ -178,7 +178,7 @@ export function settingsForSave(s: Settings) {
   for (const c of stored.declaration.colors) if (c.predicate.kind === 'expr') assertText(c.predicate.expr);
   // Encoding has its own shape bounds. Refuse a payload that our loader rejects.
   validateSettings({ ...settings, declaration: decodeText(stored.declaration), explore: decodeText(stored.explore) });
-  if (new TextEncoder().encode(JSON.stringify({ settings: stored })).byteLength > defaults('producer@1').maxSettingsBytes) fail('Settings byte limit exceeded');
+  if (utf8.encode(JSON.stringify({ settings: stored })).byteLength > defaults('producer@1').maxSettingsBytes) fail('Settings byte limit exceeded');
   return stored;
 }
 /** Runtime settings include device preferences; GraphPlugin.saveData splits storage scopes. */
@@ -335,7 +335,7 @@ export async function loadSettings(disk: SettingsDisk, path: string, producer: s
     exists = true;
     if (stat.size > fallback.maxSettingsBytes) fail('Settings byte limit exceeded');
     const text = await disk.read(path);
-    if (new TextEncoder().encode(text).byteLength > fallback.maxSettingsBytes) fail('Settings byte limit exceeded');
+    if (utf8.encode(text).byteLength > fallback.maxSettingsBytes) fail('Settings byte limit exceeded');
     const data = JSON.parse(text);
     if (!isObj(data) || !data.settings) fail('Missing settings');
     const settings = upgradeSettings(data.settings, producer), before = ((data.settings as { explore?: { disabledDerived?: unknown[] } }).explore?.disabledDerived ?? []).length;

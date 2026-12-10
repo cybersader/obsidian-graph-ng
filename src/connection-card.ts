@@ -159,6 +159,10 @@ export interface CardHost {
   title?(n: number): string;
   path?(n: number): string;
   up?: RenderProjection['up'];
+  /** Reverse hierarchy children CSR, built once per projection on the render side. */
+  down?: RenderProjection['up'];
+  /** Whether a note is visible under the active view/filter (false when filtered out). */
+  visible?(n: number): boolean;
   relationship?(n: number): { name: string; type: string } | undefined;
   group?(n: number): { key: number; label: string };
   groups(n: number): { groups: ConnectionGroup[]; direct: number; hidden?: boolean };
@@ -243,12 +247,14 @@ export class ConnectionCard {
   private navStatus?: HTMLElement;
   private navId = `graph-ng-connections-${++navigatorId}`;
   #moving = false;
+  #upLimit = 8;
+  #downLimit = 8;
   private lensToggle?: HTMLElement;
   #more?: HTMLDetailsElement;
   #host: CardHost;
   constructor(readonly root: HTMLElement, host: CardHost) { this.#host = host; }
   show(n: number) {
-    if (n !== this.node) { this.setQuery(''); this.navOpen.clear(); this.navPages.clear(); this.navSecond.clear(); this.navGroupLimit = 100; this.navSections = []; }
+    if (n !== this.node) { this.setQuery(''); this.navOpen.clear(); this.navPages.clear(); this.navSecond.clear(); this.navGroupLimit = 100; this.navSections = []; this.#upLimit = this.#downLimit = 8; }
     this.node = n; if (!this.#moving) this.history.visit(n); this.render();
   }
   /** Closing keeps the visit history (the breadcrumb outlives the card); the renderer clears it on a view change. */
@@ -293,6 +299,38 @@ export class ConnectionCard {
     }
     const caption = h.title?.(n)?.trim().slice(0, 256);
     if (caption && caption !== name) c.append(el('div', caption, 'graph-ng-card-caption'));
+    const slice = (csr: RenderProjection['up'], id: number) => csr && id >= 0 && id + 1 < csr.offsets.length ? csr.targets.subarray(csr.offsets[id], csr.offsets[id + 1]) : undefined;
+    const chip = (bar: HTMLElement, id: number, role: string) => {
+      const pName = h.name(id), short = middleTruncate(pName, 36), shown = !h.visible || h.visible(id), suf = shown ? '' : ' (hidden)';
+      const item = bar.appendChild(shown ? button(short, `${role}: ${pName}`, () => this.go(id), 'graph-ng-card-parent') : el('span', short + suf, 'graph-ng-card-parent is-hidden'));
+      item.title = pName + suf;
+      if (shown) { item.onmouseenter = item.onfocus = () => h.cue(id); item.onmouseleave = item.onblur = () => h.cue(-1); }
+    };
+    const btns = (box: Element | null) => Array.from(box?.children ?? []).filter(x => (x as HTMLElement).onclick) as HTMLElement[];
+    const chipBar = (cls: string, heading: string, list: Uint32Array, limit: number, role: string, grow: () => void) => {
+      const bar = c.appendChild(el('div', '', cls)); bar.append(el('span', heading));
+      for (const id of list.subarray(0, limit)) chip(bar, id, role);
+      if (list.length > limit) bar.append(button(`Show ${Math.min(ROWS, list.length - limit)} more`, `Show more ${heading.toLowerCase()}`, () => {
+        const scroll = c.scrollTop, at = btns(bar).length - 1;
+        grow(); this.render(); c.scrollTop = scroll;
+        const next = btns(c.querySelector('.' + cls)); (next[at] ?? next[at - 1])?.focus();
+      }, 'graph-ng-card-parent'));
+    };
+    const parents = slice(h.up, n);
+    if (parents?.length === 1) {
+      // Single-parent breadcrumb: walk up at most 8 hops while every hop has a single parent.
+      const chain: number[] = [], seen = new Set([n]);
+      let cur = n;
+      for (let d = 0, p; d < 8 && (p = slice(h.up, cur))?.length === 1 && !seen.has(p![0]!); d++) { seen.add(cur = p![0]!); chain.push(cur); }
+      if (chain.length) {
+        const bar = c.appendChild(el('div', '', 'graph-ng-card-parents')), sep = (t: string) => bar.appendChild(el('span', t, 'graph-ng-card-sep')).setAttribute('aria-hidden', 'true');
+        bar.append(el('span', chain.length > 1 ? 'Ancestors' : 'Parent'));
+        if (chain.length === 8 && slice(h.up, cur)?.some(p => !seen.has(p))) sep('…');
+        chain.reverse().forEach((id, i) => { if (i) sep('›'); chip(bar, id, i === chain.length - 1 ? 'Parent' : 'Ancestor'); });
+      }
+    } else if (parents?.length) chipBar('graph-ng-card-parents', 'Parents', parents, this.#upLimit, 'Parent', () => { this.#upLimit += ROWS; });
+    const children = slice(h.down, n);
+    if (children?.length) chipBar('graph-ng-card-children', children.length > 1 ? 'Children' : 'Child', children, this.#downLimit, 'Child', () => { this.#downLimit += ROWS; });
     const act = (a: CardAction) => () => { h.act(a, n); if (a === 'isolate') (c.querySelector<HTMLElement>('.graph-ng-isolate-toggle') ?? c.querySelector<HTMLElement>('.mod-cta'))?.focus(); }, primary = c.appendChild(el('div', '', 'graph-ng-card-primary'));
     primary.append(button('Open note', 'Open ' + name, act('open'), 'mod-cta'));
     const hidden = h.frontier?.(n) ?? 0;
@@ -364,14 +402,13 @@ export class ConnectionCard {
     // A hub with some (not all) sections open lights only those sections on the graph.
     const open = sections.filter(s => this.navOpen.has(s.key)), scoped = total > ROWS && open.length > 0 && open.length < sections.length;
     list.textContent = ''; this.root.scrollTop = 0; this.rows = []; this.size = undefined;
+    const repaint = (fn: () => void, focus: () => Element | null | undefined) => { const scroll = this.root.scrollTop; fn(); this.paintConnections(); this.root.scrollTop = scroll; (focus() as HTMLElement | null | undefined)?.focus(); };
     if (searching) {
       const found = filterConnections(sections, this.navQuery, this.#title), shown = this.navShown;
       this.navStatus!.textContent = plural(found.length, 'matching connection');
       if (!found.length) list.append(el('div', 'No matching connections', 'graph-ng-explore-note'));
       for (const entry of found.slice(0, shown)) list.append(this.#row(entry, true));
-      if (found.length > shown) list.append(button(`Show ${Math.min(ROWS, found.length - shown)} more`, 'Show more matching connections', () => {
-        const scroll = this.root.scrollTop; this.navShown += ROWS; this.paintConnections(); this.root.scrollTop = scroll; this.rows[shown]?.focus();
-      }, 'graph-ng-connection-more'));
+      if (found.length > shown) list.append(button(`Show ${Math.min(ROWS, found.length - shown)} more`, 'Show more matching connections', () => repaint(() => { this.navShown += ROWS; }, () => this.rows[shown]), 'graph-ng-connection-more'));
     } else {
       this.navStatus!.textContent = `${plural(total, 'direct connection')} in ${plural(sections.length, 'group')}`;
       for (const section of sections.slice(0, this.navGroupLimit)) {
@@ -381,31 +418,24 @@ export class ConnectionCard {
         toggle.className = 'graph-ng-connection-group';
         toggle.onclick = e => {
           e.preventDefault();
-          const scroll = this.root.scrollTop;
-          if (expanded) this.navOpen.delete(key); else this.navOpen.add(key);
-          this.paintConnections(); this.root.scrollTop = scroll;
-          (list.querySelector(`[data-group="${key}"]`) as HTMLElement | null)?.focus();
+          repaint(() => { if (expanded) this.navOpen.delete(key); else this.navOpen.add(key); }, () => list.querySelector(`[data-group="${key}"]`));
         };
         toggle.dataset.group = String(key); toggle.setAttribute('aria-expanded', String(expanded)); toggle.setAttribute('aria-controls', `${this.navId}-${key}`);
         toggle.append(el('span', entries.length.toLocaleString(), 'graph-ng-count'));
         const body = disclosureBody(block); body.id = `${this.navId}-${key}`; body.hidden = !expanded;
         if (!expanded) continue;
         if (scoped) {
-          const on = this.navSecond.has(key), two = body.appendChild(button('Neighbours of neighbours', `Show neighbours of neighbours for ${label} on the graph`, () => {
-            const scroll = this.root.scrollTop; if (on) this.navSecond.delete(key); else this.navSecond.add(key);
-            this.paintConnections(); this.root.scrollTop = scroll; (list.querySelector(`[data-second="${key}"]`) as HTMLElement | null)?.focus();
-          }, 'graph-ng-section-second'));
+          const on = this.navSecond.has(key), two = body.appendChild(button('Neighbours of neighbours', `Show neighbours of neighbours for ${label} on the graph`, () => repaint(() => { if (on) this.navSecond.delete(key); else this.navSecond.add(key); }, () => list.querySelector(`[data-second="${key}"]`)), 'graph-ng-section-second'));
           two.dataset.second = String(key); two.setAttribute('aria-pressed', String(on));
         }
         const limit = this.navPages.get(key) ?? ROWS;
         for (const entry of entries.slice(0, limit)) body.append(this.#row(entry, false));
         if (entries.length > limit) body.append(button(`Show ${Math.min(ROWS, entries.length - limit)} more`, `Show more connections in ${label}`, () => {
-          const scroll = this.root.scrollTop, at = this.rows.findIndex(r => body.contains(r)); this.navPages.set(key, limit + ROWS); this.paintConnections(); this.root.scrollTop = scroll; this.rows[at + limit]?.focus();
+          const at = this.rows.findIndex(r => body.contains(r)); repaint(() => this.navPages.set(key, limit + ROWS), () => this.rows[at + limit]);
         }, 'graph-ng-connection-more'));
       }
       if (sections.length > this.navGroupLimit) list.append(button('Show more groups', `Show ${Math.min(100, sections.length - this.navGroupLimit)} more groups`, () => {
-        const scroll = this.root.scrollTop, next = sections[this.navGroupLimit]!; this.navGroupLimit += 100; this.paintConnections(); this.root.scrollTop = scroll;
-        (list.querySelector(`[data-group="${next.key}"]`) as HTMLElement | null)?.focus();
+        const next = sections[this.navGroupLimit]!; repaint(() => { this.navGroupLimit += 100; }, () => list.querySelector(`[data-group="${next.key}"]`));
       }));
     }
     this.#host.disclose?.(this.node, scoped ? open.flatMap(s => s.entries.map(e => e.node)) : undefined, scoped ? open.filter(s => this.navSecond.has(s.key)).flatMap(s => s.entries.map(e => e.node)) : []);

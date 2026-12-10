@@ -9,7 +9,7 @@ import { carrierPairs, carrierThrough, carrierFocus, carrierAdmitted } from './c
 import { CanvasEdgeIndex, CANVAS_INDEX_ROWS } from './canvas-edge-index';
 import { renderPath, type RenderProjection } from './render-projection';
 import type { Settings } from './settings';
-import { adaptiveRadius, PickGrid, PositionBounds, incidentEdges, focusTiers, tintedEdge, edgeBucket, tierNode, tierEdge, tierLabel, segmentDistance, shownTier, shownEdgeTier, tierCounts, tierLift, liftRadius, strongEdge, focusAlpha, offscreenPips, TIERS, ALL_TIERS, PIP_DIRECTIONS, canvasDetailEdges, CanvasViewport, resizeDrawingBuffer, LABEL_RATIOS, PATH_EDGE, pathStroke } from './render-data';
+import { adaptiveRadius, PickGrid, PositionBounds, incidentEdges, reverseHierarchy, focusTiers, tintedEdge, edgeBucket, tierNode, tierEdge, tierLabel, segmentDistance, shownTier, shownEdgeTier, tierCounts, tierLift, liftRadius, strongEdge, focusAlpha, offscreenPips, TIERS, ALL_TIERS, PIP_DIRECTIONS, canvasDetailEdges, CanvasViewport, resizeDrawingBuffer, LABEL_RATIOS, PATH_EDGE, pathStroke } from './render-data';
 import { readTheme, type GraphTheme } from './render-theme';
 import { baseRadius, sizedRadius, sizingSettings, type NodeSizingValues } from './node-sizing';
 import { buildLabels, rankFocus, type LabelAtlas } from './render-labels';
@@ -408,6 +408,7 @@ export class DetailRenderer {
   private homeRatio = 1;
   private handoffRatio?: number;
   private edges: ReturnType<typeof incidentEdges>;
+  private hierarchyDown?: { offsets: Uint32Array; targets: Uint32Array };
   private colors: Uint32Array;
   private positionWidth = 1;
   private positionHeight = 1;
@@ -591,6 +592,7 @@ export class DetailRenderer {
     this.grid = this.makeBounds(positions, visible, view);
     const { minX, minY, width, height } = this.grid; this.cameraFrame = { minX, minY, width, height };
     this.edges = incidentEdges(projection);
+    this.hierarchyDown = reverseHierarchy(projection.up);
     this.filterVisible = this.baseVisible = visible; this.visible = visible; this.picker = this.grid instanceof PickGrid ? this.grid : undefined; this.display = positions; this.colors = colors;
     this.carrierCount = projection.carrierNodes.reduce((n, v) => n + +!!v, 0);
     this.labelCarrierSize = settings.visuals.carrierSize;
@@ -1503,7 +1505,7 @@ export class DetailRenderer {
   private cardHost(): CardHost {
     const p = this.projection, on = (e: number) => !this.view.typeHidden?.[p.type[e]!];
     return {
-      name: n => this.name(n), path: n => this.path(n), up: p.up,
+      name: n => this.name(n), path: n => this.path(n), up: p.up, down: this.hierarchyDown, visible: n => !!this.baseVisible[n],
       title: n => this.noteTitle?.(this.path(n)) ?? '',
       relationship: n => {
         const owner = p.carrierNodes[n]; if (!owner) return;

@@ -1,4 +1,4 @@
-import type { GraphDeclaration } from './core/declaration';
+import { utf8Decode, type GraphDeclaration } from './core/declaration';
 import type { Projection } from './core/projection';
 import { encodeStrings, type Strings } from './core/columns';
 /** Main-realm drawing/picking columns. Paths remain packed UTF-8, decoded only
@@ -8,10 +8,9 @@ export type RenderProjection = Pick<Projection, 'offsets' | 'source' | 'target' 
   paths: Strings;
   groups: { values: string[] }[];
 };
-const decoder = new TextDecoder('utf-8', { fatal: true });
 export function renderPath(p: RenderProjection, node: number): string {
   if (!Number.isSafeInteger(node) || node < 0 || node >= p.nodeCount) throw Error('RENDER_PATH_INDEX');
-  return decoder.decode(p.paths.bytes.subarray(p.paths.offsets[node], p.paths.offsets[node + 1]));
+  return utf8Decode.decode(p.paths.bytes.subarray(p.paths.offsets[node], p.paths.offsets[node + 1]));
 }
 export function renderProjection(p: Projection, declaration?: GraphDeclaration): RenderProjection {
   // A direction and a carrier identify a rule only when at most one reified rule can match.

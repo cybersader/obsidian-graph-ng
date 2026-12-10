@@ -1,6 +1,10 @@
 export const LAYOUT_ENGINES = ['auto', 'processor', 'graphics'] as const;
 export type LayoutEnginePreference = typeof LAYOUT_ENGINES[number];
 export type LayoutEngine = Exclude<LayoutEnginePreference, 'auto'>;
+export const LAYOUT_PRODUCER = 'graph-ng-fa2@2';
+export const layoutProducer = (engine?: LayoutEnginePreference) => engine === 'graphics' ? 'graph-ng-fa2@4-webgpu' : LAYOUT_PRODUCER;
+/** Cancellable, latest-wins evaluations: a newer request of the same kind supersedes the older. */
+export const evaluation = <T extends { kind: string }>(r: T): r is Extract<T, { kind: 'expression-count' | 'explore' | 'search' }> => r.kind === 'expression-count' || r.kind === 'explore' || r.kind === 'search';
 export const AUTO_LAYOUT_MIN_NODES = 5000;
 export const engineBucket = (count: number) => count < AUTO_LAYOUT_MIN_NODES ? 0 : Math.min(20, Math.floor(Math.log2(count / AUTO_LAYOUT_MIN_NODES)) + 1);
 // ADR-0010: no bucket qualified across community, scale-free and grid. Keep the

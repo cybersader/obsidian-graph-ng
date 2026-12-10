@@ -55,7 +55,7 @@ export function accounting(r: InformationReport, view?: Explored): Accounting {
   for (const [folder, count] of r.excluded ?? []) add('folder-x', `In excluded folder ${folder}`, count);
   add('copy', 'Duplicate IDs, left out', r.duplicates);
   const loading = Math.max(0, r.listed - (r.rows ?? r.listed)); add('loader', 'Still loading', loading);
-  const total = r.vault ?? sum(parts.map(p => p.count)), changed = total - sum(parts.map(p => p.count));
+  const counted = sum(parts.map(p => p.count)), total = r.vault ?? counted, changed = total - counted;
   add('refresh-cw', changed > 0 ? 'Added since the last refresh' : 'Removed since the last refresh', changed);
   return { total, dots, lines: e?.visibleEdges ?? r.edges, hidden: r.nodes - dots, parts, complete: !r.provisional && !loading && !changed };
 }
@@ -71,7 +71,7 @@ export function edgeAccounting(r: InformationReport, view?: Explored) {
   return { drawn, parts, total: drawn + sum(parts.map(p => p.count)) };
 }
 /** One icon, label and right-aligned tabular number; a button when it leads somewhere. */
-export function statRow(host: HTMLElement, icon: string, label: string, value: string, cls = '', click?: () => void) {
+export function statRow(host: HTMLElement, icon: string, label: string, value: number | string, cls = '', click?: () => void) {
   const row = host.createEl(click ? 'button' : 'div', { cls: `graph-ng-stat ${click ? 'graph-ng-stat-nav' : ''} ${cls}` }); if (click) row.onclick = click;
   setIcon(row.createSpan({ cls: 'graph-ng-stat-icon' }), icon);
   panelHelp(row, label, undefined, 'graph-ng-stat-label'); countSpan(row, value);
@@ -129,7 +129,7 @@ function renderBody(host: HTMLElement, message: string, state: string | undefine
   if (state === 'building' || r?.provisional) {
     if (!message) host.createDiv({ cls: 'graph-ng-coverage-state', attr: { role: 'status' }, text: r?.provisional ? pendingText(r) : 'Counts available when the graph is ready' });
     if (loading?.indexed !== undefined && loading.listed !== undefined) {
-      statRow(host, 'files', 'Notes read', num(loading.indexed)); statRow(host, 'loader', 'Notes pending', num(Math.max(0, loading.listed - loading.indexed)));
+      statRow(host, 'files', 'Notes read', loading.indexed); statRow(host, 'loader', 'Notes pending', Math.max(0, loading.listed - loading.indexed));
     }
     statRow(host, 'timer', 'Layout', r?.progress && (state === 'building' || !r.layout) ? layoutProgress(r.progress) : r?.layout ? layoutText(r.layout) : state === 'ready' ? 'Starts when requested' : 'Preparing graph');
     if (r) statRow(host, 'spline', 'Relationship notes', r.relationshipNodes ? 'Notes' : 'Lines');
@@ -140,8 +140,8 @@ function renderBody(host: HTMLElement, message: string, state: string | undefine
   const e = current(r, view), a = accounting(r, e), edges = edgeAccounting(r, e), unread = a.parts.find(p => p.icon === 'loader');
   host.createDiv({ cls: 'graph-ng-coverage-state', attr: { role: 'status' }, text: a.complete ? e?.carrierHidden?.some(Boolean) ? 'Relationship notes are filtered' : r.linksPending ? 'Source checks pending' : r.duplicates || r.unresolved ? 'Source issues need attention' : a.hidden || edges.total !== edges.drawn ? 'Ready with hidden items' : 'All notes accounted for' : unread ? `Still loading: ${plural(unread.count, 'note')} left to read` : 'Vault changed since the last refresh' });
   const headline = host.createDiv({ cls: 'graph-ng-stats graph-ng-answer' });
-  statRow(headline, 'circle-dot', 'Notes included', num(a.dots)); statRow(headline, 'spline', 'Edges included', num(edges.drawn), '', () => revealInformation(host, 'edges'));
-  const section = (id: string, icon: string, label: string, value: string, cls = '') => {
+  statRow(headline, 'circle-dot', 'Notes included', a.dots); statRow(headline, 'spline', 'Edges included', edges.drawn, '', () => revealInformation(host, 'edges'));
+  const section = (id: string, icon: string, label: string, value: number | string, cls = '') => {
     const details = host.createEl('details', { cls: `graph-ng-info-section ${cls}` }); details.dataset.info = id;
     statRow(disclosure(details), icon, label, value); return disclosureBody(details);
   };
@@ -154,23 +154,23 @@ function renderBody(host: HTMLElement, message: string, state: string | undefine
     edit.onclick = () => act.filter?.(i); countSpan(row, hidden);
     if (act.remove) { const remove = iconButton(row, `Remove ${name}`, 'x', 'clickable-icon graph-ng-stat-remove'); remove.onclick = () => act.remove!(i); }
   });
-  if (r.duplicates) statRow(host, 'copy', 'Inspect duplicate IDs', num(r.duplicates), '', act.duplicates);
-  if (r.unresolved) statRow(host, 'unlink', r.linksPending ? 'Inspect pending targets' : 'Inspect missing targets', num(r.unresolved), '', () => revealInformation(host, 'missing'));
+  if (r.duplicates) statRow(host, 'copy', 'Inspect duplicate IDs', r.duplicates, '', act.duplicates);
+  if (r.unresolved) statRow(host, 'unlink', r.linksPending ? 'Inspect pending targets' : 'Inspect missing targets', r.unresolved, '', () => revealInformation(host, 'missing'));
   if (r.linksPending) pendingHelp(host);
   else if (!r.duplicates && !r.unresolved) statRow(host, 'check', 'Source checks', 'No issues found');
-  const notes = section('notes', 'files', 'Note accounting', num(a.total), 'graph-ng-coverage');
-  partRows(notes, a.parts, r, act); statRow(notes, 'files', 'Markdown notes in vault', num(a.total), 'graph-ng-stat-total');
-  const lines = section('edges', 'spline', 'Edge accounting', num(edges.total));
-  statRow(lines, 'spline', 'Edges included', num(edges.drawn));
+  const notes = section('notes', 'files', 'Note accounting', a.total, 'graph-ng-coverage');
+  partRows(notes, a.parts, r, act); statRow(notes, 'files', 'Markdown notes in vault', a.total, 'graph-ng-stat-total');
+  const lines = section('edges', 'spline', 'Edge accounting', edges.total);
+  statRow(lines, 'spline', 'Edges included', edges.drawn);
   e?.types?.forEach((type, i) => {
     const drawn = e.typeVisible![i]!, hidden = e.typeTotals![i]! - drawn;
-    statRow(lines, 'spline', `${type} edges included`, num(drawn), 'graph-ng-stat-sub');
-    if (hidden) statRow(lines, 'eye-off', `${type}: hidden by view`, num(hidden), 'graph-ng-stat-sub', act.filter && (() => act.filter!(e.filters.length)));
+    statRow(lines, 'spline', `${type} edges included`, drawn, 'graph-ng-stat-sub');
+    if (hidden) statRow(lines, 'eye-off', `${type}: hidden by view`, hidden, 'graph-ng-stat-sub', act.filter && (() => act.filter!(e.filters.length)));
   });
-  partRows(lines, edges.parts, r, act); statRow(lines, 'sigma', 'Edges found', num(edges.total), 'graph-ng-stat-total');
+  partRows(lines, edges.parts, r, act); statRow(lines, 'sigma', 'Edges found', edges.total, 'graph-ng-stat-total');
   if (Object.keys(r.ruleNotes ?? {}).length) {
     const nodes = !!r.relationshipNodes, display = section('display', 'spline', 'Relationship display', nodes ? 'Notes' : 'Lines');
-    for (const [rule, count] of Object.entries(r.ruleNotes!)) statRow(display, nodes ? 'circle-dot' : 'spline', `${rule} relationship notes`, num(count));
+    for (const [rule, count] of Object.entries(r.ruleNotes!)) statRow(display, nodes ? 'circle-dot' : 'spline', `${rule} relationship notes`, count);
     if (act.display) {
       const button = display.createEl('button', { text: `Show relationships as ${nodes ? 'lines' : 'notes'} (save and rebuild)` });
       button.onclick = async () => { button.disabled = true; try { await act.display!(!nodes); } finally { button.disabled = false; } };

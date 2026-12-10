@@ -1,4 +1,4 @@
-import { canonical, identityDeclaration, layoutDeclaration, sha256, type GraphDeclaration } from './declaration';
+import { canonical, identityDeclaration, layoutDeclaration, sha256, utf8, type GraphDeclaration } from './declaration';
 import { declaredKeys } from './columns';
 import type { FactRow } from './projection';
 import type { LayoutOptions } from './layout';
@@ -42,5 +42,5 @@ export function canonicalRows(rows: readonly FactRow[], d: GraphDeclaration): st
 export async function generationKey(rows: readonly FactRow[], declaration: GraphDeclaration, layout: LayoutOptions, producer: string, precomputedRows?: string): Promise<string> {
   declaration = layoutDeclaration(declaration, layout.force.familyPull > 0);
   const payload = `{"declaration":${canonical(identityDeclaration(declaration))},"layout":${canonical(layoutIdentity(layout))},"producer":${JSON.stringify(producer)},"rows":${precomputedRows ?? canonicalRows(rows, declaration)}}`;
-  return sha256(new TextEncoder().encode(payload));
+  return sha256(utf8.encode(payload));
 }

@@ -1,4 +1,4 @@
-import { fail, sha256 } from "./declaration";
+import { fail, sha256, utf8, utf8Decode } from "./declaration";
 import { encodeStrings, decodeStrings } from './columns';
 import { usesVisualStop, type LayoutOptions } from './layout-options';
 // Keyed group summaries are not dictionary-compatible with slice-2 cached paint.
@@ -15,7 +15,7 @@ const bytes = (v: ArrayBufferView) => new Uint8Array(v.buffer as ArrayBuffer, v.
 export function encodeLayout(g: BinaryLayout): BinaryGeneration {
   validateLayout(g);
   const ids = encodeStrings(g.identities);
-  return { meta: g.meta, files: { positions: bytes(g.positions), identities: ids.bytes, offsets: bytes(ids.offsets), edgekeys: bytes(g.edgeKeys), groups: new TextEncoder().encode(JSON.stringify(g.groups ?? null)) } };
+  return { meta: g.meta, files: { positions: bytes(g.positions), identities: ids.bytes, offsets: bytes(ids.offsets), edgekeys: bytes(g.edgeKeys), groups: utf8.encode(JSON.stringify(g.groups ?? null)) } };
 }
 export function decodeLayout(g: BinaryGeneration): BinaryLayout {
   const f = g.files;
@@ -23,7 +23,7 @@ export function decodeLayout(g: BinaryGeneration): BinaryLayout {
   const layout = { meta: g.meta, identities: decodeStrings({ bytes: f.identities, offsets: new Uint32Array(f.offsets.buffer, f.offsets.byteOffset, f.offsets.byteLength / 4) }),
     positions: new Float32Array(f.positions.buffer, f.positions.byteOffset, f.positions.byteLength / 4),
     edgeKeys: new Uint32Array(f.edgekeys.buffer, f.edgekeys.byteOffset, f.edgekeys.byteLength / 4),
-    groups: f.groups ? JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(f.groups)) : undefined };
+    groups: f.groups ? JSON.parse(utf8Decode.decode(f.groups)) : undefined };
   validateLayout(layout); return layout;
 }
 export function validateLayout(g: BinaryLayout) {

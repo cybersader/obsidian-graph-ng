@@ -7,7 +7,7 @@ import { RELATIONSHIP_HELP, panelHelp, disclosure, disclosureBody, settingRow, s
 import { everythingView, folderPredicate, folderView } from './saved-views';
 import { sizingValues, sizingSettings, MAX_NODE_RADIUS, type NodeSizingValues } from './node-sizing';
 import { physicsSettings, presetValues, PHYSICS_FIELDS, PHYSICS_PRESETS, type PhysicsKey, type PhysicsPreset, type PhysicsValues } from './physics-controls';
-import { editAsExpression, builderPredicate, checked } from './core/expr/engine';
+import { editAsExpression, builderPredicate } from './core/expr/engine';
 import { validate } from './core/expr/syntax';
 import { filterSummary, setToggles, toggleable, toggledValues } from './filter-summary';
 import { countSpan, num, plural, statRow, sum } from './graph-information';
@@ -393,7 +393,7 @@ export class ExplorePanel {
     };
     let pending: ReturnType<typeof setTimeout> | undefined;
     input.oninput = () => { if (pending) { clearTimeout(pending); this.expressionTimers.delete(pending); } pending = sync(); };
-    apply.onclick = () => { try { const ast = checked(input.value, context); const source = editAsExpression(context === 'filter' ? { kind: 'expr', expr: input.value } : { from: 'expr', expr: input.value }); if (!source.text) fail(source.reason); submit(source.text); } catch (e) { feedback.textContent = String(e); } };
+    apply.onclick = () => { try { const source = editAsExpression(context === 'filter' ? { kind: 'expr', expr: input.value } : { from: 'expr', expr: input.value }); if (!source.text) fail(source.reason); submit(source.text); } catch (e) { feedback.textContent = String(e); } };
     details.ontoggle = () => { if (details.open && context === 'group' && !input.value && this.view.group) { input.value = editAsExpression(this.view.group).text ?? ''; if (input.value) sync(); } };
     if (input.value) sync(); else apply.disabled = true;
   }
@@ -634,9 +634,10 @@ export class ExplorePanel {
     if (row) row.hidden = !this.host.tryGraphics?.() || this.graphicsTrial || this.layoutEngineDraft === 'graphics' || this.settings.layoutEngine === 'graphics';
   }
   private physics(host: HTMLElement) {
-    const applied = (): Record<PhysicsKey, string | boolean> => { const l = this.settings.layout; return Object.fromEntries(PHYSICS_FIELDS.map(([key]) => { const v = key === 'iterations' ? l.iterations : l.force[key]; return [key, typeof v === 'boolean' ? v : String(v)]; })) as Record<PhysicsKey, string | boolean>; };
+    const toDraft = (values: PhysicsPreset) => Object.fromEntries(PHYSICS_FIELDS.map(([key]) => [key, typeof values[key] === 'boolean' ? values[key] : String(values[key])])) as Record<PhysicsKey, string | boolean>;
+    const applied = () => { const l = this.settings.layout; return toDraft({ ...l.force, iterations: l.iterations }); };
     const draft = this.physicsDraft ??= applied();
-    const fill = (values: PhysicsPreset, name: string) => { this.physicsUndo = { values: { ...draft }, name, applied: false }; for (const [key] of PHYSICS_FIELDS) { const v = values[key]; draft[key] = typeof v === 'boolean' ? v : String(v); } this.physicsError = ''; this.render(); };
+    const fill = (values: PhysicsPreset, name: string) => { this.physicsUndo = { values: { ...draft }, name, applied: false }; Object.assign(draft, toDraft(values)); this.physicsError = ''; this.render(); };
     const size = this.host.result(), recommended = recommendedPhysics(size?.nodes ?? 1000, size?.edges ?? 3000);
     panelHelp(host, 'How changes apply', 'Apply layout saves these changes and recomputes note positions. The graph stays framed until you pan or zoom.');
     const presets = settingRow(host, 'Presets', 'graph-ng-presets', 'Groups apart loosens the layout; Fill the screen tightens it. Faster uses fewer steps; presets stay drafts until Apply.').createDiv({ cls: 'graph-ng-setting-line', attr: { role: 'group', 'aria-label': 'Layout presets' } });

@@ -1,4 +1,5 @@
 import { setIcon } from 'obsidian';
+import { el } from './connection-card';
 
 /** World box the camera is normalised against (the renderer's fixed camera frame). */
 export interface MiniFrame { minX: number; minY: number; width: number; height: number }
@@ -85,15 +86,14 @@ export class Minimap {
   private densityVersion = 0;
   private miniTimer?: ReturnType<typeof setTimeout>;
   constructor(parent: HTMLElement, private miniFrame: MiniFrame, private panCamera: (x: number, y: number) => void, private fitCamera: () => void, private miniChanged = () => {}) {
-    const make = (tag: string, cls = '') => Object.assign(document.createElement(tag), { className: cls });
-    this.root = parent.appendChild(make('div', 'graph-ng-minimap')); this.root.hidden = true;
+    this.root = parent.appendChild(el('div', '', 'graph-ng-minimap')); this.root.hidden = true;
     this.root.setAttribute('role', 'group'); this.root.setAttribute('aria-label', 'Graph navigation. Arrow keys pan the minimap, Home fits all.');
-    this.miniCanvas = this.root.appendChild(make('canvas') as HTMLCanvasElement); this.miniCanvas.setAttribute('aria-hidden', 'true');
-    this.miniToggle = this.root.appendChild(make('button', 'clickable-icon graph-ng-corner graph-ng-minimap-toggle'));
+    this.miniCanvas = this.root.appendChild(el('canvas') as HTMLCanvasElement); this.miniCanvas.setAttribute('aria-hidden', 'true');
+    this.miniToggle = this.root.appendChild(el('button', '', 'clickable-icon graph-ng-corner graph-ng-minimap-toggle'));
     this.miniToggle.onclick = () => { this.miniFolded = !this.miniFolded; try { globalThis.localStorage?.setItem(STORE, this.miniFolded ? '1' : '0'); } catch { /* not persisted */ } this.paintToggle(); this.miniDrawn = []; this.miniChanged(); if (this.miniLast) this.update(this.miniLast); };
-    const fit = this.root.appendChild(make('button', 'clickable-icon graph-ng-corner graph-ng-fit'));
-    setIcon(fit, 'maximize'); fit.appendChild(Object.assign(make('span', 'graph-ng-corner-label'), { textContent: 'Fit graph' })); fit.onclick = () => this.fitCamera();
-    this.densityCanvas = make('canvas') as HTMLCanvasElement;
+    const fit = this.root.appendChild(el('button', '', 'clickable-icon graph-ng-corner graph-ng-fit'));
+    setIcon(fit, 'maximize'); fit.appendChild(el('span', 'Fit graph', 'graph-ng-corner-label')); fit.onclick = () => this.fitCamera();
+    this.densityCanvas = el('canvas') as HTMLCanvasElement;
     this.miniCanvas.width = this.densityCanvas.width = MINIMAP_W; this.miniCanvas.height = this.densityCanvas.height = MINIMAP_H;
     this.densityFrame = miniFrame; this.fitting = miniFit(miniFrame, MINIMAP_W, MINIMAP_H); this.miniShown = [miniFrame, this.fitting];
     const at = (e: PointerEvent) => { const r = this.miniCanvas.getBoundingClientRect(), k = MINIMAP_W / (r.width || MINIMAP_W), [b, m] = this.miniShown; this.panCamera(...toCamera(b, m, (e.clientX - r.left) * k, (e.clientY - r.top) * k, this.miniFrame)); };
@@ -109,7 +109,7 @@ export class Minimap {
   private paintToggle() {
     const label = this.miniFolded ? 'Show minimap' : 'Hide minimap';
     this.miniToggle.textContent = ''; setIcon(this.miniToggle, this.miniFolded ? 'map' : 'minimize-2');
-    this.miniToggle.appendChild(Object.assign(document.createElement('span'), { className: 'graph-ng-corner-label', textContent: label }));
+    this.miniToggle.appendChild(el('span', label, 'graph-ng-corner-label'));
     this.miniToggle.hidden = this.miniLast?.on === false;
     this.miniToggle.setAttribute('aria-expanded', String(!this.folded)); this.root.tabIndex = this.folded ? -1 : 0;
     this.root.className = 'graph-ng-minimap' + (this.folded ? ' graph-ng-minimap-folded' : ''); this.miniCanvas.hidden = this.folded;

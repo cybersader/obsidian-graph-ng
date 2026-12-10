@@ -719,3 +719,215 @@ test('needsLinks toggle emits producer links only when a matching producer rule 
     undeclaredAdapter.dispose();
   }
 });
+
+test('hierarchy.parentProperty resolves scalar, array, and heading wikilinks via frontmatterLinks without mutating frontmatter', async () => {
+  const { LocalAdapter } = await import('../src/adapter/local');
+  const mdFiles = ['Folder/Parent.md', 'Folder/A.md', 'Folder/B.md', 'Notes/scalar.md', 'Notes/array.md', 'Notes/heading.md', 'Notes/heading-arr.md'].map(p => new FixtureFile(p));
+  const pngFile = Object.assign(new FixtureFile('assets/pic.png'), { extension: 'png' });
+  const allFiles = [...mdFiles, pngFile];
+  const byPath = new Map(allFiles.map(f => [f.path, f]));
+  const linkTargets: Record<string, FixtureFile | null> = {
+    Parent: byPath.get('Folder/Parent.md')!,
+    A: byPath.get('Folder/A.md')!,
+    B: byPath.get('Folder/B.md')!,
+    'pic.png': pngFile,
+    Missing: null,
+  };
+  const originalArray = ['[[A]]', '[[B|Alias]]', 'literal-id', '[[Missing]]', '[[pic.png]]'];
+  const caches = new Map<string, any>([
+    ['Notes/scalar.md', {
+      frontmatter: { id: 'scalar', up: '[[Parent]]' },
+      frontmatterLinks: [
+        { key: 'other', link: 'A', original: '[[A]]' },
+        { key: 'up', link: 'Parent', original: '[[Parent]]' },
+      ],
+    }],
+    ['Notes/array.md', {
+      frontmatter: { id: 'array', up: originalArray },
+      frontmatterLinks: [
+        { key: 'up.0', link: 'A', original: '[[A]]' },
+        { key: 'up.1', link: 'B', original: '[[B|Alias]]', displayText: 'Alias' },
+        { key: 'up.3', link: 'Missing', original: '[[Missing]]' },
+        { key: 'up.4', link: 'pic.png', original: '[[pic.png]]' },
+        // Out-of-range, negative, fractional, non-numeric, and unrelated-prefix keys must be ignored.
+        { key: 'up.-1', link: 'Parent', original: '[[Parent]]' },
+        { key: 'up.5', link: 'Parent', original: '[[Parent]]' },
+        { key: 'up.1.5', link: 'Parent', original: '[[Parent]]' },
+        { key: 'up.bad', link: 'Parent', original: '[[Parent]]' },
+        { key: 'up_extra.0', link: 'Parent', original: '[[Parent]]' },
+      ],
+    }],
+    ['Notes/heading.md', {
+      frontmatter: { id: 'heading', up: '[[Parent#Heading]]' },
+      frontmatterLinks: [{ key: 'up', link: 'Parent#Heading', original: '[[Parent#Heading]]' }],
+    }],
+    ['Notes/heading-arr.md', {
+      frontmatter: { id: 'heading-arr', up: ['[[A#^block-1]]', '[[Parent#Sub#Deep]]'] },
+      frontmatterLinks: [
+        { key: 'up.0', link: 'A#^block-1', original: '[[A#^block-1]]' },
+        { key: 'up.1', link: 'Parent#Sub#Deep', original: '[[Parent#Sub#Deep]]' },
+      ],
+    }],
+  ]);
+  const destCalls: [string, string][] = [];
+  const app = {
+    vault: { getMarkdownFiles: () => mdFiles, getAbstractFileByPath: (p: string) => byPath.get(p), on() {}, read() { throw new Error('body read forbidden'); } },
+    metadataCache: {
+      getFileCache: (f: FixtureFile) => caches.get(f.path) ?? null,
+      getFirstLinkpathDest: (linkpath: string, sourcePath: string) => { destCalls.push([linkpath, sourcePath]); return linkTargets[linkpath] ?? null; },
+      resolvedLinks: {},
+      on() {},
+    },
+  } as unknown as App;
+  const declaration = { ...defaultDeclaration('native@1'), identity: [{ key: 'id' }], columns: ['id'], edges: [], hierarchy: { parentProperty: 'up' } };
+  const adapter = new LocalAdapter(app, { register() {}, registerEvent() {} } as unknown as Plugin, 'native@1', 1, () => {}, true, declaration);
+  try {
+    // Scalar wikilink resolves to the .md destination path and skips unrelated frontmatterLinks keys.
+    destCalls.length = 0;
+    const scalarRow = (adapter as any).read('Notes/scalar.md') as FactRow;
+    expect(scalarRow.properties.up).toBe('Folder/Parent.md');
+    expect(destCalls).toEqual([['Parent', 'Notes/scalar.md']]);
+
+    // Array resolves only valid .md wikilink slots, preserves literal/unresolved/non-.md slots, and never mutates original frontmatter array.
+    destCalls.length = 0;
+    const arrayRow = (adapter as any).read('Notes/array.md') as FactRow;
+    expect(arrayRow.properties.up).toEqual(['Folder/A.md', 'Folder/B.md', 'literal-id', '[[Missing]]', '[[pic.png]]']);
+    expect(arrayRow.properties.up).not.toBe(originalArray);
+    expect(originalArray).toEqual(['[[A]]', '[[B|Alias]]', 'literal-id', '[[Missing]]', '[[pic.png]]']);
+    expect(destCalls).toEqual([
+      ['A', 'Notes/array.md'],
+      ['B', 'Notes/array.md'],
+      ['Missing', 'Notes/array.md'],
+      ['pic.png', 'Notes/array.md'],
+    ]);
+
+    // Heading and block subpaths strip everything from the first # before calling getFirstLinkpathDest.
+    destCalls.length = 0;
+    const headingRow = (adapter as any).read('Notes/heading.md') as FactRow;
+    expect(headingRow.properties.up).toBe('Folder/Parent.md');
+    expect(destCalls).toEqual([['Parent', 'Notes/heading.md']]);
+
+    destCalls.length = 0;
+    const headingArrRow = (adapter as any).read('Notes/heading-arr.md') as FactRow;
+    expect(headingArrRow.properties.up).toEqual(['Folder/A.md', 'Folder/Parent.md']);
+    expect(destCalls).toEqual([['A', 'Notes/heading-arr.md'], ['Parent', 'Notes/heading-arr.md']]);
+  } finally { adapter.dispose(); }
+});
+
+test('hierarchy.parentProperty wikilink resolution populates buildProjection.up end-to-end without link grammar in core', async () => {
+  const { LocalAdapter } = await import('../src/adapter/local');
+  const files = ['Folder/Root.md', 'Folder/Mid.md', 'Notes/Leaf.md'].map(p => new FixtureFile(p));
+  const byPath = new Map(files.map(f => [f.path, f]));
+  const linkTargets: Record<string, FixtureFile | null> = {
+    Root: byPath.get('Folder/Root.md')!,
+    Mid: byPath.get('Folder/Mid.md')!,
+    Missing: null,
+  };
+  const caches = new Map<string, any>([
+    ['Folder/Root.md', { frontmatter: { id: 'root-id' } }],
+    ['Folder/Mid.md', {
+      frontmatter: { id: 'mid-id', up: '[[Root]]' },
+      frontmatterLinks: [{ key: 'up', link: 'Root', original: '[[Root]]' }],
+    }],
+    ['Notes/Leaf.md', {
+      frontmatter: { id: 'leaf-id', up: ['[[Mid#Section]]', 'root-id', '[[Missing]]'] },
+      frontmatterLinks: [
+        { key: 'up.0', link: 'Mid#Section', original: '[[Mid#Section]]' },
+        { key: 'up.2', link: 'Missing', original: '[[Missing]]' },
+      ],
+    }],
+  ]);
+  const app = {
+    vault: { getMarkdownFiles: () => files, getAbstractFileByPath: (p: string) => byPath.get(p), on() {}, read() { throw new Error('body read forbidden'); } },
+    metadataCache: {
+      getFileCache: (f: FixtureFile) => caches.get(f.path) ?? null,
+      getFirstLinkpathDest: (linkpath: string) => linkTargets[linkpath] ?? null,
+      resolvedLinks: {},
+      on() {},
+    },
+  } as unknown as App;
+  const declaration = { ...defaultDeclaration('native@1'), identity: [{ key: 'id' }], columns: ['id'], edges: [], hierarchy: { parentProperty: 'up' } };
+  const adapter = new LocalAdapter(app, { register() {}, registerEvent() {} } as unknown as Plugin, 'native@1', 1, () => {}, true, declaration);
+  try {
+    const rows: FactRow[] = [];
+    for await (const batch of adapter.columns(true, { chunkRows: 8, budgetMs: 8 })) rows.push(...unpackRows(batch.columns));
+    const projection = buildProjection(rows, declaration);
+    const up = projection.up!;
+    const parentsOf = (path: string) => {
+      const i = projection.paths.indexOf(path);
+      return [...up.targets.subarray(up.offsets[i], up.offsets[i + 1])].map(t => projection.paths[t]!);
+    };
+    expect(parentsOf('Folder/Root.md')).toEqual([]);
+    expect(parentsOf('Folder/Mid.md')).toEqual(['Folder/Root.md']);
+    expect(parentsOf('Notes/Leaf.md')).toEqual(['Folder/Mid.md', 'Folder/Root.md']);
+
+    // Direct buildProjection on raw unresolved wikilinks resolves nothing, proving src/core has no link grammar.
+    const rawProjection = buildProjection([
+      { path: 'Folder/Root.md', properties: { id: 'root-id' } },
+      { path: 'Folder/Mid.md', properties: { id: 'mid-id', up: '[[Root]]' } },
+    ], declaration);
+    expect([...rawProjection.up!.targets]).toEqual([]);
+  } finally { adapter.dispose(); }
+});
+
+test('propertySource skips getFileCache for literal parentProperty values and resolves wikilinks via metadataCache', async () => {
+  const { LocalAdapter } = await import('../src/adapter/local');
+  const files = ['Folder/Parent.md', 'Folder/Other.md', 'Notes/literal.md', 'Notes/literal-arr.md', 'Notes/wiki-scalar.md', 'Notes/wiki-arr.md'].map(p => new FixtureFile(p));
+  const byPath = new Map(files.map(f => [f.path, f]));
+  const linkTargets: Record<string, FixtureFile | null> = {
+    Parent: byPath.get('Folder/Parent.md')!,
+    Other: byPath.get('Folder/Other.md')!,
+  };
+  const derivedArr = ['parent-id', '[[Other|Alias]]'];
+  const derivedFacts = new Map<string, ReturnType<typeof fact>>([
+    ['Folder/Parent.md', fact('parent-id', { verified: true, frontmatter: { id: 'parent-id' } })],
+    ['Folder/Other.md', fact('other-id', { verified: true, frontmatter: { id: 'other-id' } })],
+    ['Notes/literal.md', fact('lit', { verified: true, frontmatter: { id: 'lit', up: 'parent-id' } })],
+    ['Notes/literal-arr.md', fact('lit-arr', { verified: true, frontmatter: { id: 'lit-arr', up: ['parent-id', 42, 'other-id'] } })],
+    ['Notes/wiki-scalar.md', fact('ws', { verified: true, frontmatter: { id: 'ws', up: '[[Parent#Intro]]' } })],
+    ['Notes/wiki-arr.md', fact('wa', { verified: true, frontmatter: { id: 'wa', up: derivedArr } })],
+  ]);
+  const caches = new Map<string, any>([
+    ['Notes/wiki-scalar.md', { frontmatterLinks: [{ key: 'up', link: 'Parent#Intro', original: '[[Parent#Intro]]' }] }],
+    ['Notes/wiki-arr.md', { frontmatterLinks: [{ key: 'up.1', link: 'Other', original: '[[Other|Alias]]', displayText: 'Alias' }] }],
+  ]);
+  const cacheReads: string[] = [];
+  const app = {
+    vault: { getMarkdownFiles: () => files, getAbstractFileByPath: (p: string) => byPath.get(p), on() {}, read() { throw new Error('body read forbidden'); } },
+    metadataCache: {
+      getFileCache: (f: FixtureFile) => { cacheReads.push(f.path); return caches.get(f.path) ?? null; },
+      getFirstLinkpathDest: (linkpath: string) => linkTargets[linkpath] ?? null,
+      resolvedLinks: {},
+      on() {},
+    },
+  } as unknown as App;
+  const declaration = { ...defaultDeclaration('native@1'), identity: [{ key: 'id' }], columns: ['id'], edges: [], hierarchy: { parentProperty: 'up' } };
+  const adapter = new LocalAdapter(app, { register() {}, registerEvent() {} } as unknown as Plugin, 'native@1', 1, () => {}, true, declaration, { get: p => derivedFacts.get(p) });
+  try {
+    // Plain literal ID (scalar or array) never touches metadataCache.getFileCache.
+    expect(((adapter as any).read('Notes/literal.md') as FactRow).properties.up).toBe('parent-id');
+    expect(((adapter as any).read('Notes/literal-arr.md') as FactRow).properties.up).toEqual(['parent-id', 42, 'other-id']);
+    expect(cacheReads).toEqual([]);
+
+    // Scalar and array wikilinks lazily consult getFileCache + frontmatterLinks without mutating the derived array.
+    expect(((adapter as any).read('Notes/wiki-scalar.md') as FactRow).properties.up).toBe('Folder/Parent.md');
+    expect(((adapter as any).read('Notes/wiki-arr.md') as FactRow).properties.up).toEqual(['parent-id', 'Folder/Other.md']);
+    expect(derivedArr).toEqual(['parent-id', '[[Other|Alias]]']);
+    expect(cacheReads).toEqual(['Notes/wiki-scalar.md', 'Notes/wiki-arr.md']);
+
+    // Full streaming ingestion touches getFileCache strictly for the two wikilink-bearing notes and projects all parents.
+    cacheReads.length = 0;
+    const rows: FactRow[] = [];
+    for await (const batch of adapter.columns(true, { chunkRows: 8, budgetMs: 8 })) rows.push(...unpackRows(batch.columns));
+    expect([...cacheReads].sort()).toEqual(['Notes/wiki-arr.md', 'Notes/wiki-scalar.md']);
+    const projection = buildProjection(rows, declaration);
+    const up = projection.up!;
+    const parentsOf = (path: string) => {
+      const i = projection.paths.indexOf(path);
+      return [...up.targets.subarray(up.offsets[i], up.offsets[i + 1])].map(t => projection.paths[t]!);
+    };
+    expect(parentsOf('Notes/literal.md')).toEqual(['Folder/Parent.md']);
+    expect(parentsOf('Notes/wiki-scalar.md')).toEqual(['Folder/Parent.md']);
+    expect(parentsOf('Notes/wiki-arr.md')).toEqual(['Folder/Parent.md', 'Folder/Other.md']);
+  } finally { adapter.dispose(); }
+});
