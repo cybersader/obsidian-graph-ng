@@ -210,7 +210,7 @@ export class LocalAdapter {
     const version = this.factVersion, epoch = this.#epoch;
     const current = () => epoch === this.#epoch && version === this.factVersion && !this.cache?.paused && permitted();
     const paths = new Map<string, string>(), links = this.declaration?.edges.filter(e => e.kind === 'producer') ?? [];
-    if (links.some(e => e.producer !== this.producer)) return;
+    if (links.some(e => !this.#ownsProducer(e.producer))) return;
     const confirmed = (path: string) => {
       if (this.dirty.has(path) || this.index.hasPending(path) || links.length && !Object.hasOwn(this.app.metadataCache.resolvedLinks, path)) return;
       const row = this.read(path, true);
@@ -296,9 +296,10 @@ export class LocalAdapter {
   }
   private declaration?: GraphDeclaration;
   #excluded: string[] = [];
-  #needsLinks = true;
+  #linkProducers: string[] = [];
+  #ownsProducer(name: string) { return name === this.producer || this.producer === 'obsidian-links' && name.startsWith('obsidian-links@') && name.length > 15; }
   #declInfo(d?: GraphDeclaration) {
-    this.#needsLinks = !d || d.edges.some(e => e.kind === 'producer' && e.producer === this.producer);
+    this.#linkProducers = !d ? [this.producer] : [...new Set(d.edges.flatMap(e => e.kind === 'producer' && this.#ownsProducer(e.producer) ? [e.producer] : []))];
     return (d?.exclude ?? []).map(f => folderPath(f) + '/');
   }
   /** Declared excluded folders never enter paths, rows, coverage or identity. */
@@ -475,7 +476,7 @@ export class LocalAdapter {
     }).finally(() => { this.propertyAudit = undefined; });
   }
   coverage() { return { indexed: this.indexed.size, listed: this.paths.size }; }
-  linksPending() { return this.declaration?.edges.some(e => e.kind === 'producer' && (e.producer !== this.producer || !this.linksResolved)) ?? false; }
+  linksPending() { return this.declaration?.edges.some(e => e.kind === 'producer' && (!this.#ownsProducer(e.producer) || !this.linksResolved)) ?? false; }
   pendingProperties() { return this.pendingPropertyPaths.size; }
   factsComplete() { return this.pendingPropertyPaths.size === 0 && !this.linksPending() && (!this.#propertySource || !this.#ingesting && !this.dirty.size); }
   private read(path: string, verifiedDerived = false): FactRow | undefined {
@@ -506,8 +507,12 @@ export class LocalAdapter {
       }
     }
     // Derived properties never invent the declared native producer's targets.
-    let rawLinks: Record<string, number> | undefined;
-    const links = this.#needsLinks ? { [this.producer]: (rawLinks = this.app.metadataCache.resolvedLinks[path]) ? Object.keys(rawLinks).filter(p => p.endsWith('.md')).sort() : [] } : undefined;
+    let links: Record<string, string[]> | undefined;
+    if (this.#linkProducers.length) {
+      const rawLinks = this.app.metadataCache.resolvedLinks[path], targets = rawLinks ? Object.keys(rawLinks).filter(p => p.endsWith('.md')).sort() : [];
+      links = Object.create(null);
+      for (const p of this.#linkProducers) links![p] = targets;
+    }
     return { path, properties, links };
   }
 }

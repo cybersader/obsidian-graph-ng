@@ -119,9 +119,9 @@ export default class GraphPlugin extends Plugin {
     if (identity === this.viewIdentity) return;
     for (const leaf of this.graphLeaves()) (leaf.view as GraphView).invalidateSource();
     this.adapter.invalidate();
-    await this.serialize(async () => { await this.factStore?.clear(); await this.store.discard(); this.generations = Object.create(null); this.viewIdentity = identity; this.viewNamespace = identity === 'local' ? 'local' : await digest({ identity }); this.ingestedHash = ''; this.adapter.invalidate(); this.adapter.attachFactCache(this.factStore, `${this.deviceNamespace}/${this.manifest.version}/${identity}`); this.resetStore(); }); this.notify();
+    await this.serialize(async () => { await this.factStore?.clear(); await this.store.discard(); this.generations = Object.create(null); this.viewIdentity = identity; this.viewNamespace = identity === 'local' ? 'local' : await digest({ identity }); this.ingestedHash = ''; this.adapter.invalidate(); this.adapter.attachFactCache(this.factStore, `${this.deviceNamespace}/${this.manifest.version}/${apiVersion}/${identity}`); this.resetStore(); }); this.notify();
   }
-  readonly linkProducer = `obsidian-links@${apiVersion}`;
+  readonly linkProducer = 'obsidian-links';
   async onload() {
     const dataPath = `${this.manifest.dir ?? `${this.app.vault.configDir}/plugins/${this.manifest.id}`}/data.json`;
     const loaded = await loadSettings(this.app.vault.adapter, dataPath, this.linkProducer, message => { new Notice(message); });
@@ -267,7 +267,7 @@ export default class GraphPlugin extends Plugin {
     const previous = this.adapter, onInventoryChange = previous?.onInventoryChange;
     if (previous) { previous.onInventoryChange = undefined; previous.dispose(); }
     this.adapter = new LocalAdapter(this.app, this, this.linkProducer, this.settings.debounceMs, () => this.notify(), true, this.settings.declaration, this.propertySource);
-    this.adapter.attachFactCache(this.factStore, `${this.deviceNamespace}/${this.manifest.version}/${this.sourceIdentity}`);
+    this.adapter.attachFactCache(this.factStore, `${this.deviceNamespace}/${this.manifest.version}/${apiVersion}/${this.sourceIdentity}`);
     this.ingestedHash = ''; this.adapter.onInventoryChange = onInventoryChange; onInventoryChange?.();
   }
   subscribe(listener: (fullPass?: boolean) => void | Promise<void>) { this.listeners.add(listener); return () => this.listeners.delete(listener); }
@@ -744,7 +744,7 @@ export class GraphView extends ItemView {
         this.contentEl.dataset.state = 'ready'; this.statusText = `External aggregate: ${num(p.groups.length)} groups and ${num(p.groupEdges.length)} counted group pairs. Not verified and not merged with live notes.`;
         this.showGroups(); return;
       }
-      const configuredSource = this.sourceKey(this.view), config = { declaration: settings.declaration, layout: settings.layout, layoutEngine: settings.layoutEngine, engineChoices: this.plugin.layoutChoices?.(), source: `${this.plugin.linkProducer}/${this.plugin.sourceIdentity}`, groupLevel: settings.groupLevel, predicate: this.predicate, view: this.displayView(), facetValues: settings.explore?.facetValues, streamEveryIterations: settings.streamEveryIterations };
+      const configuredSource = this.sourceKey(this.view), config = { declaration: settings.declaration, layout: settings.layout, layoutEngine: settings.layoutEngine, engineChoices: this.plugin.layoutChoices?.(), source: `${this.plugin.linkProducer}@${apiVersion}/${this.plugin.sourceIdentity}`, groupLevel: settings.groupLevel, predicate: this.predicate, view: this.displayView(), facetValues: settings.explore?.facetValues, streamEveryIterations: settings.streamEveryIterations };
       // A rebuild from the still-requested view retires an earlier "not applied" message.
       const settled = () => { if (this.viewFeedbackText && config.view === this.view) this.viewFeedback(); };
       const hashes = await this.plugin.pipeline.request<{ declarationHash: string; layoutHash: string; ingestHash: string; held?: boolean }>(revision, { kind: 'configure', config });

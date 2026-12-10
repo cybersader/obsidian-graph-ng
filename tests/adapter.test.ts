@@ -931,3 +931,44 @@ test('propertySource skips getFileCache for literal parentProperty values and re
     expect(parentsOf('Notes/wiki-arr.md')).toEqual(['Folder/Parent.md', 'Folder/Other.md']);
   } finally { adapter.dispose(); }
 });
+
+test('stable obsidian-links producer accepts legacy obsidian-links@<version> pins without matching malformed or foreign producers', async () => {
+  const { LocalAdapter } = await import('../src/adapter/local');
+  const files = [new FixtureFile('A.md'), new FixtureFile('B.md')];
+  const byPath = new Map(files.map(f => [f.path, f]));
+  const resolvedLinks: Record<string, Record<string, number>> = { 'A.md': { 'B.md': 1 }, 'B.md': {} };
+  const app = {
+    vault: { getMarkdownFiles: () => files, getFiles: () => files, getAbstractFileByPath: (p: string) => byPath.get(p), on() {} },
+    metadataCache: { getFileCache: () => ({ frontmatter: {} }), resolvedLinks, on() {} },
+  } as unknown as App;
+
+  const stableDecl = defaultDeclaration('obsidian-links');
+  const legacyDecl = defaultDeclaration('obsidian-links@1.12.7');
+  const emptyVerDecl = defaultDeclaration('obsidian-links@');
+  const foreignDecl = defaultDeclaration('other-producer@1');
+
+  const adapter = new LocalAdapter(app, { register() {}, registerEvent() {} } as unknown as Plugin, 'obsidian-links', 1, () => {}, true, legacyDecl);
+  try {
+    // Legacy version-pinned declaration works seamlessly under the stable 'obsidian-links' adapter.
+    expect(adapter.linksPending()).toBe(false);
+    const legacyRows: FactRow[] = [];
+    for await (const batch of adapter.columns(true, { chunkRows: 8, budgetMs: 8 })) legacyRows.push(...unpackRows(batch.columns));
+    expect(legacyRows.find(r => r.path === 'A.md')!.links).toEqual({ 'obsidian-links@1.12.7': ['B.md'] });
+    expect(buildProjection(legacyRows, legacyDecl).source.length).toBe(1);
+
+    // Stable unversioned declaration works identically.
+    adapter.configure(stableDecl);
+    expect(adapter.linksPending()).toBe(false);
+    const stableRows: FactRow[] = [];
+    for await (const batch of adapter.columns(true, { chunkRows: 8, budgetMs: 8 })) stableRows.push(...unpackRows(batch.columns));
+    expect(stableRows.find(r => r.path === 'A.md')!.links).toEqual({ 'obsidian-links': ['B.md'] });
+    expect(buildProjection(stableRows, stableDecl).source.length).toBe(1);
+
+    // Malformed empty version suffix and unrelated third-party producers are never claimed.
+    for (const unmatched of [emptyVerDecl, foreignDecl]) {
+      adapter.configure(unmatched);
+      expect(adapter.linksPending()).toBe(true);
+      expect(((adapter as any).read('A.md') as FactRow).links).toBeUndefined();
+    }
+  } finally { adapter.dispose(); }
+});
