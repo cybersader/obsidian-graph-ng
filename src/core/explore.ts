@@ -1,7 +1,9 @@
+import { fail, isInt, isObj } from "./declaration";
 import { checked, expressionGroup, lowerGroup, print } from './expr/engine';
-import { canonical, canonicalPredicate, folderPath, validateDerivedGroup, validatePredicate, type FolderPath, type GraphDeclaration, type GroupSource, type Predicate } from './declaration';
+import { canonical, canonicalPredicate, folderPath, groupColumn as declaredGroupColumn, validateDerivedGroup, validatePredicate, type FolderPath, type GraphDeclaration, type GroupSource, type Predicate } from './declaration';
 import { describeTransform } from './derive';
-import { buildProjection, filterNodes, relationshipRule, type DictionaryColumn, type FactRow, type Projection } from './projection';
+import { buildProjection, filterNodes, folderColumn, relationshipRule, type DictionaryColumn, type FactRow, type Projection } from './projection';
+export { folderColumn } from './projection';
 /** Runtime view state. Persisted in settings, never in frontmatter; every field is
  * a declared column, path segment, group key, rule name or relation type. */
 export interface ExploreView {
@@ -23,36 +25,38 @@ export const NO_COLOR = '(no rule)';
 /** Persisted view limits, shared by validation and the panel's own input caps. */
 export const VIEW_LIMITS = { query: 512, filters: 64, keys: 20000, keyLength: 4096, savedViews: 200, viewName: 120 } as const;
 const strings = (v: unknown, name: string, max: number) => {
-  if (!Array.isArray(v) || v.length > max || v.some(x => typeof x !== 'string' || x.length > VIEW_LIMITS.keyLength)) throw new Error(`${name} must be at most ${max} strings of at most ${VIEW_LIMITS.keyLength} characters`);
+  if (!Array.isArray(v) || v.length > max || v.some(x => typeof x !== 'string' || x.length > VIEW_LIMITS.keyLength)) fail(`${name} must be at most ${max} strings of at most ${VIEW_LIMITS.keyLength} characters`);
 };
+const hasOnly = (keys: string[], allowed: string) => { const list = allowed.split(' '); return !keys.some(k => !list.includes(k)); };
 function validateGroup(g: unknown): asserts g is GroupSource {
-  if (!g || typeof g !== 'object' || Array.isArray(g)) throw new Error('Invalid group source');
-  const o = g as Record<string, unknown>, keys = Object.keys(o);
-  if (o.from === 'expr') { if (keys.some(k => !['from', 'expr'].includes(k)) || typeof o.expr !== 'string') throw new Error('Invalid expression group'); checked(o.expr); } else if (o.from === 'key') { if (keys.some(k => !['from', 'key'].includes(k)) || typeof o.key !== 'string' || !o.key.trim()) throw new Error('Invalid key group'); }
+  if (!isObj(g)) fail('Invalid group source');
+  const o = g, keys = Object.keys(o);
+  if (o.from === 'expr') { if (!hasOnly(keys, 'from expr') || typeof o.expr !== 'string') fail('Invalid expression group'); checked(o.expr); } else if (o.from === 'key') { if (!hasOnly(keys, 'from key') || typeof o.key !== 'string' || !o.key.trim()) fail('Invalid key group'); }
   else if (o.from === 'folder') {
-    if (keys.some(k => !['from', 'depth', 'prefix'].includes(k)) || !Number.isSafeInteger(o.depth) || (o.depth as number) < 1 || (o.depth as number) > 64) throw new Error('Invalid folder group');
+    if (!hasOnly(keys, 'from depth prefix') || !isInt(o.depth) || (o.depth as number) < 1 || (o.depth as number) > 64) fail('Invalid folder group');
     if (o.prefix !== undefined) validatePredicate({ kind: 'folder', prefix: o.prefix });
   } else if (o.from === 'derived') validateDerivedGroup(o);
-  else throw new Error('Invalid group source');
+  else fail('Invalid group source');
 }
 export function validateView(v: unknown): asserts v is ExploreView {
-  if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error('View must be an object');
-  const o = v as Record<string, unknown>;
-  for (const k of Object.keys(o)) if (!['query', 'filters', 'group', 'hiddenGroups', 'collapsedGroups', 'hiddenColors', 'hiddenTypes'].includes(k)) throw new Error(`Unknown view field: ${k}`);
-  if (typeof o.query !== 'string' || o.query.length > VIEW_LIMITS.query) throw new Error(`query must be a string of at most ${VIEW_LIMITS.query} characters`);
-  if (!Array.isArray(o.filters) || o.filters.length > VIEW_LIMITS.filters) throw new Error(`filters must be at most ${VIEW_LIMITS.filters} predicates`);
+  if (!isObj(v)) fail('View must be an object');
+  const o = v, allowed = 'query filters group hiddenGroups collapsedGroups hiddenColors hiddenTypes'.split(' ');
+  for (const k of Object.keys(o)) if (!allowed.includes(k)) fail(`Unknown view field: ${k}`);
+  if (typeof o.query !== 'string' || o.query.length > VIEW_LIMITS.query) fail(`query must be a string of at most ${VIEW_LIMITS.query} characters`);
+  if (!Array.isArray(o.filters) || o.filters.length > VIEW_LIMITS.filters) fail(`filters must be at most ${VIEW_LIMITS.filters} predicates`);
   for (const f of o.filters) validatePredicate(f);
   if (o.group !== null) validateGroup(o.group);
-  for (const k of ['hiddenGroups', 'collapsedGroups', 'hiddenColors', 'hiddenTypes'] as const) strings(o[k], k, VIEW_LIMITS.keys);
+  for (const k of allowed.slice(3)) strings(o[k], k, VIEW_LIMITS.keys);
 }
 export function validateSaved(v: unknown): asserts v is SavedView[] {
-  if (!Array.isArray(v) || v.length > VIEW_LIMITS.savedViews) throw new Error(`savedViews must be at most ${VIEW_LIMITS.savedViews} entries`);
+  if (!Array.isArray(v) || v.length > VIEW_LIMITS.savedViews) fail(`savedViews must be at most ${VIEW_LIMITS.savedViews} entries`);
   const names = new Set<string>();
   for (const s of v) {
-    if (!s || typeof s !== 'object' || Array.isArray(s) || Object.keys(s).some(k => !['name', 'view', 'camera'].includes(k))) throw new Error('Invalid saved view');
-    if (typeof s.name !== 'string' || !s.name.trim() || s.name.length > VIEW_LIMITS.viewName || names.has(s.name)) throw new Error(`Saved view names must be unique, nonempty and at most ${VIEW_LIMITS.viewName} characters`);
+    if (!isObj(s) || !hasOnly(Object.keys(s), 'name view camera')) fail('Invalid saved view');
+    if (typeof s.name !== 'string' || !s.name.trim() || s.name.length > VIEW_LIMITS.viewName || names.has(s.name)) fail(`Saved view names must be unique, nonempty and at most ${VIEW_LIMITS.viewName} characters`);
     names.add(s.name); validateView(s.view);
-    if (s.camera !== null && (!s.camera || typeof s.camera !== 'object' || Object.keys(s.camera).some((k: string) => !['x', 'y', 'ratio'].includes(k)) || ![s.camera.x, s.camera.y, s.camera.ratio].every(Number.isFinite) || s.camera.ratio <= 0)) throw new Error('Invalid saved camera');
+    const cam = s.camera;
+    if (cam !== null && (!isObj(cam) || !hasOnly(Object.keys(cam), 'x y ratio') || ![cam.x, cam.y, cam.ratio].every(Number.isFinite) || (cam.ratio as number) <= 0)) fail('Invalid saved camera');
   }
 }
 /** Settings form: folder strings become segments; arrays are copied, never aliased. */
@@ -74,18 +78,6 @@ export function valueLabel(raw: string): string {
   if (raw === 'undefined') return '(missing)';
   try { const v: unknown = JSON.parse(raw); return typeof v === 'string' ? v : raw; } catch { return raw; }
 }
-export function folderColumn(paths: readonly string[], depth: number, prefix?: FolderPath): DictionaryColumn {
-  const base = prefix === undefined ? '' : folderPath(prefix), items = paths.map(path => {
-    const parent = path.slice(0, Math.max(0, path.lastIndexOf('/')));
-    if (base && parent !== base && !parent.startsWith(base + '/')) return '(outside prefix)';
-    return (base ? parent.slice(base.length).replace(/^\//, '') : parent).split('/').filter(Boolean).slice(0, depth).join('/') || '(root)';
-  });
-  return dictionary(items);
-}
-function dictionary(items: readonly string[]): DictionaryColumn {
-  const dict = [...new Set(items)].sort(), index = new Map(dict.map((x, i) => [x, i]));
-  return { values: dict, codes: Uint32Array.from(items, x => index.get(x)!) };
-}
 /** Resolve a runtime group source to a dictionary column. Key groups must be materialized. */
 export function groupColumn(p: Projection, d: GraphDeclaration, group: GroupSource | null, level: number): DictionaryColumn & { encoded: boolean } {
   if (group === null) {
@@ -95,10 +87,13 @@ export function groupColumn(p: Projection, d: GraphDeclaration, group: GroupSour
   const declared = d.groups.findIndex(g => canonical(g) === canonical(group));
   if (declared >= 0 && p.groups[declared]) return { ...p.groups[declared]!, encoded: Boolean(p.groups[declared]!.encoded) };
   if (group.from === 'key') {
-    const c = p.columns[group.key]; if (!c) throw new Error(`Undeclared column: ${group.key}; add it to columns`);
+    const c = p.columns[group.key]; if (!c) fail(`Undeclared column: ${group.key}; add it to columns`);
     return { values: c.values, codes: c.codes, encoded: true };
   }
-  if (group.from === 'expr' || group.from === 'derived') return { ...expressionGroup(p, lowerGroup(group)), encoded: group.from === 'expr' && lowerGroup(group).kind === 'ref' && (lowerGroup(group) as { space?: string }).space === 'note' };
+  if (group.from === 'expr' || group.from === 'derived') {
+    const ast = lowerGroup(group);
+    return { ...expressionGroup(p, ast), encoded: group.from === 'expr' && ast.kind === 'ref' && ast.space === 'note' };
+  }
   return { ...folderColumn(p.paths, group.depth, group.prefix), encoded: false };
 }
 export interface Facet { key: string; values: { raw: string; label: string; count: number; visible: number }[]; distinct: number }
@@ -136,8 +131,12 @@ export interface ExploreResult {
 }
 export interface ExploreLimits { facetValues: number }
 const lowered = new WeakMap<Projection, string[]>();
+const facetCache = new WeakMap<DictionaryColumn, { limit: number; total: Uint32Array; order: number[]; labels: string[] }>();
 /** The text note search matches, lower-cased: the file name (no folder or .md), NUL, then the identity. */
-export const searchKey = (path: string, identity: string) => `${path.slice(path.lastIndexOf('/') + 1).replace(/\.md$/i, '')}\u0000${identity}`.toLowerCase();
+export function searchKey(path: string, identity: string) {
+  const s = path.slice(path.lastIndexOf('/') + 1).toLowerCase();
+  return `${s.endsWith('.md') ? s.slice(0, -3) : s}\u0000${identity.toLowerCase()}`;
+}
 function searchText(p: Projection) {
   let text = lowered.get(p);
   if (!text) { text = p.paths.map((path, i) => searchKey(path, p.identities[i]!)); lowered.set(p, text); }
@@ -153,13 +152,19 @@ export interface SearchHit { node: number; rank: number; length: number }
 /** Merge notes [from, to) into `best`, a sorted list of at most `limit` hits: match class, then
  * shorter name, then note order. Callers chunk the range to bound each step. */
 export function rankMatches(text: (i: number) => string, query: string, from: number, to: number, best: SearchHit[], limit = 20, keep: (i: number) => boolean = () => true, count?: { total: number }) {
+  if (!query) return best;
   for (let i = from; i < to; i++) {
     if (!keep(i)) continue;
-    const t = text(i), rank = matchRank(t, query); if (rank < 0) continue;
+    const t = text(i), at = t.indexOf(query);
+    if (at < 0) continue;
     if (count) count.total++;
-    const length = t.indexOf('\u0000'), worse = (h: SearchHit) => h.rank > rank || h.rank === rank && h.length > length;
-    let at = best.length; while (at > 0 && worse(best[at - 1]!)) at--;
-    if (at < limit) { best.splice(at, 0, { node: i, rank, length }); if (best.length > limit) best.pop(); }
+    const full = best.length === limit, tail = full ? best[limit - 1]! : undefined;
+    if (full && at > 0 && tail!.rank === 0) continue;
+    const nul = t.indexOf('\u0000'), rank = at === 0 ? 0 : at < nul ? 1 : 2;
+    if (full && (rank > tail!.rank || rank === tail!.rank && nul >= tail!.length)) continue;
+    let pos = best.length;
+    while (pos > 0) { const h = best[pos - 1]!; if (h.rank > rank || h.rank === rank && h.length > nul) pos--; else break; }
+    if (pos < limit) { best.splice(pos, 0, { node: i, rank, length: nul }); if (best.length > limit) best.pop(); }
   }
   return best;
 }
@@ -167,7 +172,7 @@ export function rankMatches(text: (i: number) => string, query: string, from: nu
  * between chunks of `chunk` notes so `cooperative` can bound, cancel and interleave the work. */
 export function* searchSteps(p: Projection, query: string, keep: Uint8Array, limit = 20, chunk = 4096, count?: { total: number }): Generator<void, SearchHit[]> {
   const q = query.trim().toLowerCase().replace(/\0/g, '').slice(0, VIEW_LIMITS.query), best: SearchHit[] = [];
-  if (keep.length !== p.paths.length) throw new Error('SEARCH_MASK');
+  if (keep.length !== p.paths.length) fail('SEARCH_MASK');
   if (!q) return best;
   // The first search must yield while building the cache too, not map every identity in one step.
   const cached = lowered.get(p), text = cached ?? new Array<string>(p.paths.length);
@@ -191,7 +196,9 @@ export const hiddenBy = (p: Projection, filters: readonly Predicate[]) => { cons
  * Groups and colour rules stay declared: they materialize columns a filter may name. */
 export function relationshipNotes(rows: readonly FactRow[], d: GraphDeclaration): Projection | undefined {
   const notes = rows.filter(r => relationshipRule(r, d));
-  try { return notes.length ? buildProjection(notes, { ...d, edges: [], hierarchy: undefined, interest: undefined }) : undefined; } catch { return undefined; }
+  if (!notes.length) return undefined;
+  const cols = [...new Set([...d.columns, ...d.groups.flatMap(g => declaredGroupColumn(g) ?? [])])];
+  try { return buildProjection(notes, { ...d, columns: cols, groups: [], edges: [], hierarchy: undefined, interest: undefined }); } catch { return undefined; }
 }
 /** Per filter, the relationship notes it newly hides; undefined (never a thrown view) when a filter cannot be evaluated on them. */
 export function carrierHiddenBy(carriers: Projection | undefined, filters: readonly Predicate[]) {
@@ -212,22 +219,34 @@ export function explore(p: Projection, d: GraphDeclaration, view: ExploreView, c
     matched++; const code = g.codes[i]!, color = Math.min(colors[i]!, d.colors.length); groupTotals[code]!++; colorCounts[color]!++;
     if (!hiddenGroup[code] && !hiddenColor[color]) { visible[i] = 1; groupVisible[code]!++; }
   }
-  const hiddenTypes = new Set(view.hiddenTypes), typeTotals = new Uint32Array(p.types.length), typeVisible = new Uint32Array(p.types.length);
-  let visibleEdges = 0; const ruleVisible = d.edges.map(() => 0), f = view.filters.length, edgeHidden = new Array<number>(f + 4).fill(0), folded = new Set(view.collapsedGroups);
-  const reason = (i: number) => visible[i] ? 1e9 : why[i] ? why[i]! - 1 : base[i] ? f + 1 : f;
-  for (let e = 0; e < p.source.length; e++) {
-    const t = p.type[e]!, a = p.source[e]!, b = p.target[e]!, k = Math.min(reason(a), reason(b)); typeTotals[t]!++;
-    if (k < 1e9) edgeHidden[k]!++;
-    else if (hiddenTypes.has(p.types[t]!)) edgeHidden[f + 2]!++;
-    else if (g.codes[a] === g.codes[b] && folded.has(g.values[g.codes[a]!]!)) edgeHidden[f + 3]!++;
-    else { typeVisible[t]!++; visibleEdges++; if (p.rule) ruleVisible[p.rule[e]!]!++; }
+  const hiddenTypes = new Set(view.hiddenTypes), hiddenType = Uint8Array.from(p.types, t => hiddenTypes.has(t) ? 1 : 0);
+  const typeTotals = new Uint32Array(p.types.length), typeVisible = new Uint32Array(p.types.length);
+  let visibleEdges = 0; const ruleVisible = d.edges.map(() => 0), f = view.filters.length, edgeHidden = new Array<number>(f + 4).fill(0);
+  const folded = new Set(view.collapsedGroups), foldedGroup = Uint8Array.from(g.values, v => folded.has(v) ? 1 : 0);
+  const src = p.source, dst = p.target, ty = p.type, rule = p.rule, gCodes = g.codes;
+  for (let e = 0; e < src.length; e++) {
+    const t = ty[e]!, a = src[e]!, b = dst[e]!; typeTotals[t]!++;
+    if (!visible[a] || !visible[b]) {
+      const ra = visible[a] ? 1e9 : why[a] ? why[a]! - 1 : base[a] ? f + 1 : f;
+      const rb = visible[b] ? 1e9 : why[b] ? why[b]! - 1 : base[b] ? f + 1 : f;
+      edgeHidden[ra < rb ? ra : rb]!++;
+    } else if (hiddenType[t]) edgeHidden[f + 2]!++;
+    else if (gCodes[a] === gCodes[b] && foldedGroup[gCodes[a]!]) edgeHidden[f + 3]!++;
+    else { typeVisible[t]!++; visibleEdges++; if (rule) ruleVisible[rule[e]!]!++; }
   }
   const facets: Facet[] = [];
   for (const key of Object.keys(p.columns).sort()) {
-    const c = p.columns[key]!, total = new Uint32Array(c.values.length), shown = new Uint32Array(c.values.length);
-    for (let i = 0; i < n; i++) { total[c.codes[i]!]!++; if (visible[i]) shown[c.codes[i]!]!++; }
-    const order = Array.from(c.values.keys()).sort((a, b) => total[b]! - total[a]! || (c.values[a]! < c.values[b]! ? -1 : 1)).slice(0, limits.facetValues);
-    facets.push({ key, distinct: c.values.length, values: order.map(i => ({ raw: c.values[i]!, label: valueLabel(c.values[i]!), count: total[i]!, visible: shown[i]! })) });
+    const c = p.columns[key]!, shown = new Uint32Array(c.values.length), codes = c.codes;
+    let cached = facetCache.get(c);
+    if (!cached || cached.limit !== limits.facetValues) {
+      const total = new Uint32Array(c.values.length);
+      for (let i = 0; i < n; i++) total[codes[i]!]!++;
+      const order = Array.from(c.values.keys()).sort((a, b) => total[b]! - total[a]! || a - b).slice(0, limits.facetValues);
+      cached = { limit: limits.facetValues, total, order, labels: order.map(i => valueLabel(c.values[i]!)) };
+      facetCache.set(c, cached);
+    }
+    for (let i = 0; i < n; i++) if (visible[i]) shown[codes[i]!]!++;
+    facets.push({ key, distinct: c.values.length, values: cached.order.map((idx, j) => ({ raw: c.values[idx]!, label: cached.labels[j]!, count: cached.total[idx]!, visible: shown[idx]! })) });
   }
   return { visible, outsideFolder: prefixedFolder(view.group ?? d.groups[level]) && g.values.includes(outsideKey), groupCodes: g.codes, groupKeys: g.values, groupLabels: g.encoded ? g.values.map(valueLabel) : g.values, groupTotals, groupVisible,
     types: p.types, typeTotals, typeVisible, colorCounts, matched, nodes: n, edges: p.source.length, visibleEdges, facets, filters: view.filters, filterHidden, queryHidden, ruleVisible, edgeHidden };

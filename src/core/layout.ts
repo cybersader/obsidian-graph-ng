@@ -1,3 +1,4 @@
+import { fail, isInt } from "./declaration";
 import { DEFAULT_LAYOUT, validateLayout, usesVisualStop, VISUAL_STRIDE, type LayoutOptions } from './layout-options';
 import { BarnesHut } from './barnes-hut';
 import { scalarLayoutKernel, type ScalarLayoutKernel } from './wasm-kernel';
@@ -84,21 +85,55 @@ export function visualStop(options: LayoutOptions, graphics = false, masked = fa
 export function validateLayoutInput(input: LayoutInput, options: LayoutOptions) {
   validateLayout(options);
   const n = input.count;
-  if (!Number.isSafeInteger(n) || n < 0 || input.source.length !== input.target.length || (input.initial && input.initial.length !== n * 2) || (input.movable && input.movable.length !== n)) throw new Error('Invalid layout input');
-  for (let e = 0; e < input.source.length; e++) if (input.source[e]! >= n || input.target[e]! >= n) throw new Error('Invalid layout endpoint');
+  if (!isInt(n) || n < 0 || input.source.length !== input.target.length || (input.initial && input.initial.length !== n * 2) || (input.movable && input.movable.length !== n)) fail('Invalid layout input');
+  for (let e = 0; e < input.source.length; e++) if (input.source[e]! >= n || input.target[e]! >= n) fail('Invalid layout endpoint');
   if (input.up) {
     const { offsets, targets } = input.up;
-    if (offsets.length !== n + 1 || offsets[0] !== 0 || offsets[n] !== targets.length) throw new Error('Invalid hierarchy CSR');
-    for (let i = 0; i < n; i++) if (offsets[i]! > offsets[i + 1]!) throw new Error('Invalid hierarchy CSR');
-    for (const parent of targets) if (parent >= n) throw new Error('Invalid hierarchy endpoint');
+    if (offsets.length !== n + 1 || offsets[0] !== 0 || offsets[n] !== targets.length) fail('Invalid hierarchy CSR');
+    for (let i = 0; i < n; i++) if (offsets[i]! > offsets[i + 1]!) fail('Invalid hierarchy CSR');
+    for (const parent of targets) if (parent >= n) fail('Invalid hierarchy endpoint');
   }
   if (input.offsets || input.targets) {
     const { offsets, targets } = input;
-    if (!offsets || !targets || offsets.length !== n + 1 || offsets[0] !== 0 || offsets[n] !== targets.length) throw new Error('Invalid layout CSR');
-    for (let i = 0; i < n; i++) if (offsets[i]! > offsets[i + 1]!) throw new Error('Invalid layout CSR');
-    for (const target of targets) if (target >= n) throw new Error('Invalid layout CSR endpoint');
+    if (!offsets || !targets || offsets.length !== n + 1 || offsets[0] !== 0 || offsets[n] !== targets.length) fail('Invalid layout CSR');
+    for (let i = 0; i < n; i++) if (offsets[i]! > offsets[i + 1]!) fail('Invalid layout CSR');
+    for (const target of targets) if (target >= n) fail('Invalid layout CSR endpoint');
   }
-  if (input.initial && !input.initial.every(Number.isFinite)) throw new Error('Invalid initial positions');
+  if (input.initial && !input.initial.every(Number.isFinite)) fail('Invalid initial positions');
+}
+/** Shared validated columns for Processor and WebGPU solvers without allocating a Barnes-Hut tree. */
+export function prepareLayoutColumns(input: LayoutInput, options: LayoutOptions) {
+  validateLayoutInput(input, options);
+  const n = input.count;
+  let familyDegree: Uint32Array | undefined;
+  if (input.up && options.force.familyPull) {
+    const { offsets, targets } = input.up; familyDegree = new Uint32Array(n);
+    for (let i = 0; i < n; i++) familyDegree[i] = offsets[i + 1]! - offsets[i]!;
+    for (const parent of targets) familyDegree[parent]!++;
+  }
+  const positions = input.initial ? input.initial.slice() : initialPositions(n, input.seed ^ options.seed, options.initialRadius);
+  if (!input.initial && !positions.every(Number.isFinite)) fail('Invalid initial positions');
+  const mass = new Float32Array(n).fill(1);
+  if (input.offsets) {
+    const { offsets } = input;
+    for (let i = 0; i < n; i++) mass[i]! += offsets[i + 1]! - offsets[i]!;
+  } else for (let e = 0; e < input.source.length; e++) { mass[input.source[e]!]!++; mass[input.target[e]!]!++; }
+  let radii: Float32Array | undefined;
+  if (options.force.adjustSizes) {
+    let max = 1; for (const m of mass) max = Math.max(max, m - 1);
+    radii = mass.map(m => options.nodeRadius * Math.max(1, Math.sqrt(n) / 16) * Math.sqrt(1 + 24 * Math.sqrt((m - 1) / max)));
+  }
+  let hubMass: Float32Array | undefined;
+  if (options.force.hubGravity) {
+    hubMass = new Float32Array(n);
+    for (let e = 0; e < input.source.length; e++) {
+      const a = input.source[e]!, b = input.target[e]!;
+      if (mass[a]! < mass[b]!) hubMass[a]! += Math.sqrt(mass[b]!);
+      else if (mass[b]! < mass[a]!) hubMass[b]! += Math.sqrt(mass[a]!);
+    }
+  }
+  const compensation = options.force.outboundAttractionDistribution && n ? mass.reduce((sum, m) => sum + m, 0) / n : 1;
+  return { positions, mass, radii, compensation, hubMass, familyDegree };
 }
 /** Persistent ForceAtlas2 integrator over borrowed edge columns and CSR degree.
  * Equations: Jacomy et al., PLOS ONE 2014, doi:10.1371/journal.pone.0098679.
@@ -112,79 +147,58 @@ export class LayoutSolver {
   extent = 0;
   movement = Infinity;
   looksDone = false;
-  private visual: ReturnType<typeof visualStop>;
-  private quiet = 0;
-  private mass: Float32Array;
-  private radii?: Float32Array;
-  private forces: Float32Array;
+  #visual: ReturnType<typeof visualStop>;
+  #quiet = 0;
+  #mass: Float32Array;
+  #radii?: Float32Array;
+  #forces: Float32Array;
   private oldForces: Float32Array;
-  private convergence: Float32Array;
+  #convergence: Float32Array;
   private tree?: BarnesHut;
-  private familyDegree?: Uint32Array;
-  private hubMass?: Float32Array;
-  private compensation = 1;
+  #familyDegree?: Uint32Array;
+  #hubMass?: Float32Array;
+  #sqrtMass?: Float64Array;
+  #compensation = 1;
   private kernel?: ScalarLayoutKernel;
-  private maxRadius = 0;
+  #maxRadius = 0;
   /** JS override is an internal differential-test seam, not a saved physics setting. */
-  constructor(private input: LayoutInput, private options: LayoutOptions, backend: 'auto' | 'js' = 'auto') {
-    validateLayoutInput(input, options); this.visual = visualStop(options, false, !!input.movable);
-    const n = input.count;
-    if (input.up && options.force.familyPull) {
-      const { offsets, targets } = input.up, degree = this.familyDegree = new Uint32Array(n);
-      for (let i = 0; i < n; i++) degree[i] = offsets[i + 1]! - offsets[i]!;
-      for (const parent of targets) degree[parent]!++;
-    }
-    this.positions = input.initial ? input.initial.slice() : initialPositions(n, input.seed ^ options.seed, options.initialRadius);
-    if (!input.initial && !this.positions.every(Number.isFinite)) throw new Error('Invalid initial positions');
+  #input: LayoutInput; #options: LayoutOptions;
+  constructor(input: LayoutInput, options: LayoutOptions, backend: 'auto' | 'js' = 'auto') {
+    this.#input = input; this.#options = options;
+    const cols = prepareLayoutColumns(input, options), n = input.count;
+    this.#visual = visualStop(options, false, !!input.movable);
+    this.positions = cols.positions; this.#mass = cols.mass; this.#radii = cols.radii;
+    this.#compensation = cols.compensation; this.#hubMass = cols.hubMass; this.#familyDegree = cols.familyDegree;
+    if (this.#hubMass) this.#sqrtMass = Float64Array.from(this.#mass, Math.sqrt);
     this.limit = input.movable ? options.relaxIterations : options.iterations;
-    this.mass = new Float32Array(n).fill(1);
-    if (input.offsets) {
-      const { offsets } = input;
-      for (let i = 0; i < n; i++) this.mass[i]! += offsets[i + 1]! - offsets[i]!;
-    } else for (let e = 0; e < input.source.length; e++) { this.mass[input.source[e]!]!++; this.mass[input.target[e]!]!++; }
-    // Default sqrt-degree AREA curve (1x..5x radius), with sqrt-count spacing
-    // in layout units. This is a camera-independent proxy, not a pixel guarantee.
-    if (options.force.adjustSizes) {
-      let max = 1; for (const m of this.mass) max = Math.max(max, m - 1);
-      this.radii = this.mass.map(m => options.nodeRadius * Math.max(1, Math.sqrt(n) / 16) * Math.sqrt(1 + 24 * Math.sqrt((m - 1) / max)));
-    }
-    if (options.force.hubGravity) {
-      const totals = this.hubMass = new Float32Array(n), mass = this.mass;
-      for (let e = 0; e < input.source.length; e++) {
-        const a = input.source[e]!, b = input.target[e]!;
-        if (mass[a]! < mass[b]!) totals[a]! += Math.sqrt(mass[b]!);
-        else if (mass[b]! < mass[a]!) totals[b]! += Math.sqrt(mass[a]!);
-      }
-    }
-    if (options.force.outboundAttractionDistribution && n) this.compensation = this.mass.reduce((sum, m) => sum + m, 0) / n;
-    this.forces = new Float32Array(n * 2); this.oldForces = new Float32Array(n * 2); this.convergence = new Float32Array(n).fill(1);
+    this.#forces = new Float32Array(n * 2); this.oldForces = new Float32Array(n * 2); this.#convergence = new Float32Array(n).fill(1);
     if (options.force.barnesHutOptimize && n) {
       this.tree = new BarnesHut(n);
-      if (backend !== 'js') this.kernel = scalarLayoutKernel(this.tree, n, input.source, input.target, this.mass, this.radii, input.movable);
-      if (this.radii) for (const radius of this.radii) this.maxRadius = Math.max(this.maxRadius, radius);
+      if (backend !== 'js') this.kernel = scalarLayoutKernel(this.tree, n, input.source, input.target, this.#mass, this.#radii, input.movable);
+      if (this.#radii) for (const radius of this.#radii) this.#maxRadius = Math.max(this.#maxRadius, radius);
     }
   }
   /** Borrowed numeric inputs for optional compute adapters; never a second graph authority. */
-  get adapterColumns() { return { mass: this.mass, radii: this.radii, compensation: this.compensation, hubMass: this.hubMass, familyDegree: this.familyDegree }; }
+  get adapterColumns() { return { mass: this.#mass, radii: this.#radii, compensation: this.#compensation, hubMass: this.#hubMass, familyDegree: this.#familyDegree }; }
   get kernelBackend(): 'wasm-scalar' | 'js' { return this.kernel?.active ? 'wasm-scalar' : 'js'; }
-  get settled(): boolean { return !this.input.count || this.quiet >= Math.min(this.limit, this.options.convergenceIterations); }
-  get done(): boolean { return this.looksDone || !this.input.count || this.iteration >= this.limit || (this.options.convergenceThreshold > 0 && this.settled); }
-  step(): void { this.stepParts(false).next(); }
+  get settled(): boolean { return !this.#input.count || this.#quiet >= Math.min(this.limit, this.#options.convergenceIterations); }
+  get done(): boolean { return this.looksDone || !this.#input.count || this.iteration >= this.limit || (this.#options.convergenceThreshold > 0 && this.settled); }
+  step(): void { this.#stepParts(false).next(); }
   /** Yield only before position integration. Cancelling abandons force scratch, not half a position column. */
   async stepResponsive(yieldNow: () => Promise<void>, stopped: () => boolean): Promise<boolean> {
-    if (this.input.count < 512 && this.tree) { this.step(); return true; }
+    if (this.#input.count < 512 && this.tree) { this.step(); return true; }
     let last = performance.now();
-    for (const _ of this.stepParts(true)) {
+    for (const _ of this.#stepParts(true)) {
       if (performance.now() - last < 8) continue;
       await yieldNow(); if (stopped()) return false; last = performance.now();
     }
     return true;
   }
-  private *stepParts(sliced: boolean) {
+  *#stepParts(sliced: boolean) {
     if (this.done) return;
-    const { count: n, source, target, movable } = this.input, o = this.options, f = o.force, p = this.positions, mass = this.mass;
-    const old = this.oldForces; this.oldForces = this.forces; this.forces = old;
-    const forces = this.forces, history = this.oldForces;
+    const { count: n, source, target, movable } = this.#input, o = this.#options, f = o.force, p = this.positions, mass = this.#mass;
+    const old = this.oldForces; this.oldForces = this.#forces; this.#forces = old;
+    const forces = this.#forces, history = this.oldForces;
     forces.fill(0);
     if (this.tree) {
       yield* this.tree.buildParts(p, mass, o.maxTreeDepth, sliced);
@@ -192,12 +206,15 @@ export class LayoutSolver {
       let accelerated = !!this.kernel?.active;
       for (let begin = 0; accelerated && begin < n; begin += chunk) {
         if (sliced) yield;
-        accelerated = this.kernel!.repulse(this.tree, p, forces, f.scalingRatio, f.barnesHutTheta, this.maxRadius, begin, Math.min(n, begin + chunk));
+        accelerated = this.kernel!.repulse(this.tree, p, forces, f.scalingRatio, f.barnesHutTheta, this.#maxRadius, begin, Math.min(n, begin + chunk));
       }
       // A trapped kernel publishes no unfinished forces. Replay the whole walk in JS.
-      if (!accelerated) for (let begin = 0; begin < n; begin += chunk) {
-        if (sliced) yield;
-        this.tree.repulse(p, mass, forces, f.scalingRatio, f.barnesHutTheta, movable, this.radii, begin, Math.min(n, begin + chunk), this.maxRadius);
+      if (!accelerated) {
+        this.kernel = undefined;
+        for (let begin = 0; begin < n; begin += chunk) {
+          if (sliced) yield;
+          this.tree.repulse(p, mass, forces, f.scalingRatio, f.barnesHutTheta, movable, this.#radii, begin, Math.min(n, begin + chunk), this.#maxRadius);
+        }
       }
     }
     else {
@@ -205,7 +222,7 @@ export class LayoutSolver {
         if (sliced && j % 8192 === 0 && (j || i % 16 === 0)) yield;
         const dx = p[2 * i]! - p[2 * j]!, dy = p[2 * i + 1]! - p[2 * j + 1]!;
         let d = Math.sqrt(dx * dx + dy * dy), factor = 0;
-        if (this.radii) d = Math.max(d * .5, d - this.radii[i]! - this.radii[j]!);
+        if (this.#radii) d = Math.max(d * .5, d - this.#radii[i]! - this.#radii[j]!);
         if (d > 0) factor = f.scalingRatio * mass[i]! * mass[j]! / (d * d);
         const x = dx * factor, y = dy * factor;
         forces[2 * i]! += x; forces[2 * i + 1]! += y; forces[2 * j]! -= x; forces[2 * j + 1]! -= y;
@@ -216,30 +233,37 @@ export class LayoutSolver {
       const gravity = distance > 0 ? f.gravity * mass[i]! / (f.strongGravityMode ? 1 : distance) : 0;
       forces[2 * i]! -= x * gravity; forces[2 * i + 1]! -= y * gravity;
     }
-    const up = f.familyPull ? this.input.up : undefined;
+    const up = f.familyPull ? this.#input.up : undefined;
     let child = 0;
     // Link attraction and optional linear parent pull share the integrator, not degree mass.
     // CSR advances once per child: O(edges + notes + parents), never pairwise siblings.
-    const acceleratedLinks = !f.linLogMode && this.kernel?.attract(forces, source.length, this.compensation, f.outboundAttractionDistribution);
+    const acceleratedLinks = !f.linLogMode && this.kernel?.attract(forces, source.length, this.#compensation, f.outboundAttractionDistribution);
+    if (!f.linLogMode && this.kernel && !acceleratedLinks) this.kernel = undefined;
     for (let e = acceleratedLinks ? source.length : 0; e < source.length + (up?.targets.length ?? 0); e++) {
       const family = e >= source.length, h = e - source.length;
       if (family) while (up!.offsets[child + 1]! <= h) child++;
       const a = family ? child : source[e]!, b = family ? up!.targets[h]! : target[e]!, x = p[2 * a]! - p[2 * b]!, y = p[2 * a + 1]! - p[2 * b + 1]!;
-      const distance = Math.sqrt(x * x + y * y) - (this.radii ? this.radii[a]! + this.radii[b]! : 0);
-      if ((f.adjustSizes || f.linLogMode) && distance <= 0) continue;
-      const factor = family ? -f.familyPull / Math.sqrt(this.familyDegree![a]! * this.familyDegree![b]!) : -this.compensation * (f.linLogMode ? Math.log1p(distance) / distance : 1) / (f.outboundAttractionDistribution ? mass[a]! : 1);
+      const needDist = f.adjustSizes || f.linLogMode;
+      const distance = needDist ? Math.sqrt(x * x + y * y) - (this.#radii ? this.#radii[a]! + this.#radii[b]! : 0) : 1;
+      if (needDist && distance <= 0) continue;
+      const factor = family ? -f.familyPull / Math.sqrt(this.#familyDegree![a]! * this.#familyDegree![b]!) : -this.#compensation * (f.linLogMode ? Math.log1p(distance) / distance : 1) / (f.outboundAttractionDistribution ? mass[a]! : 1);
       forces[2 * a]! += x * factor; forces[2 * a + 1]! += y * factor;
       forces[2 * b]! -= x * factor; forces[2 * b + 1]! -= y * factor;
     }
     // Larger neighbours pull only the smaller side. Sqrt-degree weights sum to
     // hubGravity per follower, so parallel edges and many hubs cannot amplify it.
-    if (this.hubMass) for (let e = 0; e < source.length; e++) {
-      let a = source[e]!, b = target[e]!;
-      if (mass[a] === mass[b]) continue;
-      if (mass[a]! > mass[b]!) [a, b] = [b, a];
-      const k = f.hubGravity * Math.sqrt(mass[b]!) / this.hubMass[a]!;
-      forces[2 * a]! += (p[2 * b]! - p[2 * a]!) * k;
-      forces[2 * a + 1]! += (p[2 * b + 1]! - p[2 * a + 1]!) * k;
+    if (this.#hubMass) {
+      const hubMass = this.#hubMass, sqrtMass = this.#sqrtMass!, hg = f.hubGravity;
+      for (let e = 0; e < source.length; e++) {
+        let a = source[e]!, b = target[e]!;
+        const ma = mass[a]!, mb = mass[b]!;
+        if (ma === mb) continue;
+        if (ma > mb) { const t = a; a = b; b = t; }
+        if (movable && !movable[a]) continue;
+        const k = hg * sqrtMass[b]! / hubMass[a]!;
+        forces[2 * a]! += (p[2 * b]! - p[2 * a]!) * k;
+        forces[2 * a + 1]! += (p[2 * b + 1]! - p[2 * a + 1]!) * k;
+      }
     }
     let movement = 0, moved = 0;
     for (let i = 0; i < n; i++) {
@@ -247,14 +271,15 @@ export class LayoutSolver {
       const dx = forces[2 * i]!, dy = forces[2 * i + 1]!;
       const ox = history[2 * i]!, oy = history[2 * i + 1]!;
       const swing = mass[i]! * Math.sqrt((ox - dx) ** 2 + (oy - dy) ** 2), traction = Math.sqrt((ox + dx) ** 2 + (oy + dy) ** 2) / 2;
+      const invSwing = 1 + Math.sqrt(swing);
       // A balanced overlap node must be able to respond when its neighbours move.
-      let speed = (f.adjustSizes && this.convergence[i] === 0 ? 1 : this.convergence[i]!) * Math.log1p(traction) / (1 + Math.sqrt(swing));
-      this.convergence[i] = Math.min(1, Math.sqrt(speed * (dx * dx + dy * dy) / (1 + Math.sqrt(swing))));
+      let speed = (f.adjustSizes && this.#convergence[i] === 0 ? 1 : this.#convergence[i]!) * Math.log1p(traction) / invSwing;
+      this.#convergence[i] = Math.min(1, Math.sqrt(speed * (dx * dx + dy * dy) / invSwing));
       // Damping affects displacement only, not the convergence recurrence.
       if (f.adjustSizes) speed *= .3;
       const beforeX = p[2 * i]!, beforeY = p[2 * i + 1]!;
       p[2 * i] = beforeX + dx * speed / f.slowDown; p[2 * i + 1] = beforeY + dy * speed / f.slowDown;
-      if (!Number.isFinite(p[2 * i]) || !Number.isFinite(p[2 * i + 1])) throw new Error('Layout produced nonfinite positions; change force settings');
+      if (!Number.isFinite(p[2 * i]) || !Number.isFinite(p[2 * i + 1])) fail('Layout produced nonfinite positions; change force settings');
       movement += (p[2 * i]! - beforeX) ** 2 + (p[2 * i + 1]! - beforeY) ** 2; moved++;
     }
     this.iteration++; this.movement = Math.sqrt(movement / Math.max(1, moved));
@@ -263,9 +288,9 @@ export class LayoutSolver {
     // A budget ending is not convergence. Compensate step damping as well as
     // slowdown so tiny integration steps cannot manufacture a settled report.
     this.extent = Math.sqrt(extent / Math.max(1, n));
-    this.looksDone = this.visual?.(this.iteration, this.movement, this.extent, p) ?? false;
+    this.looksDone = this.#visual?.(this.iteration, this.movement, this.extent, p) ?? false;
     const threshold = o.convergenceThreshold || .002 * this.extent;
-    this.quiet = this.movement * (o.convergenceThreshold ? 1 : f.slowDown / (f.adjustSizes ? .3 : 1)) <= threshold ? this.quiet + 1 : 0;
+    this.#quiet = this.movement * (o.convergenceThreshold ? 1 : f.slowDown / (f.adjustSizes ? .3 : 1)) <= threshold ? this.#quiet + 1 : 0;
   }
 }
 export function runLayout(input: LayoutInput, options: LayoutOptions): Float32Array {
@@ -278,7 +303,7 @@ export function runLayout(input: LayoutInput, options: LayoutOptions): Float32Ar
  * The worker remains terminable by the host deadline even within one iteration.
  */
 export async function runLayoutStream(input: LayoutInput, options: LayoutOptions, every: number, emit: (p: Float32Array, iteration: number, total: number) => void, yieldNow: () => Promise<void>, buffer: (length: number) => Float32Array = length => new Float32Array(length), finished = (_settled: boolean, _steps: number, _looksDone: boolean) => {}, stopped = () => false, solver = new LayoutSolver(input, options), steps = solver.limit, offset = 0, wantsFrame?: (iteration: number) => boolean, endAtCheckpoint?: () => boolean): Promise<Float32Array> {
-  if (!Number.isSafeInteger(every) || every < 1) throw new Error('Invalid layout stream cadence');
+  if (!isInt(every) || every < 1) fail('Invalid layout stream cadence');
   const send = () => { const p = buffer(solver.positions.length); p.set(solver.positions); emit(p, solver.iteration, solver.limit); };
   if (!input.count) { finished(!stopped(), 0, false); return solver.positions; }
   // Stop can return the validated start, but never publish it as a settled frame.

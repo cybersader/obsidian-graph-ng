@@ -1,3 +1,4 @@
+import { fail, isInt } from "./declaration";
 /** Engine-owned knobs; no runtime or type dependency on the differential oracle. */
 export interface ForceSettings {
   linLogMode: boolean;
@@ -51,20 +52,20 @@ export function layoutIdentity(options: LayoutOptions) {
   return { ...numerics, ...(usesVisualStop(options) ? { visualStop: 2 } : {}), ...(force.adjustSizes ? { overlap: 2 } : {}), force: { ...force, ...(familyPull ? { familyPull } : {}), ...(hubGravity ? { hubGravity } : {}) } };
 }
 export function validateLayout(options: LayoutOptions): void {
-  for (const key of Object.keys(options)) if (!Object.hasOwn(DEFAULT_LAYOUT, key)) throw new Error(`Unknown layout setting: ${key}`);
-  for (const key of ['iterations', 'relaxIterations', 'batchIterations', 'convergenceIterations', 'maxTreeDepth'] as const)
-    if (!Number.isSafeInteger(options[key]) || options[key] < 1) throw new Error(`Invalid layout.${key}`);
-  if (options.maxTreeDepth > 52) throw new Error('layout.maxTreeDepth exceeds floating point precision');
-  for (const key of ['initialRadius', 'maxForce'] as const) if (!Number.isFinite(options[key]) || options[key] <= 0) throw new Error(`Invalid layout.${key}`);
-  for (const key of ['convergenceThreshold', 'nodeRadius'] as const) if (!Number.isFinite(options[key]) || options[key] < 0) throw new Error(`Invalid layout.${key}`);
-  if (options.finishFully !== undefined && typeof options.finishFully !== 'boolean') throw new Error('Invalid layout.finishFully');
-  if (!Number.isSafeInteger(options.seed)) throw new Error('Invalid layout.seed');
-  if (!options.force || typeof options.force !== 'object') throw new Error('force is required');
-  for (const key of Object.keys(options.force)) if (!Object.hasOwn(DEFAULT_LAYOUT.force, key)) throw new Error(`Unknown force setting: ${key}`);
-  if (options.force.hubGravity > 10) throw new Error('Invalid force.hubGravity');
-  if (options.force.familyPull > 10) throw new Error('Invalid force.familyPull');
+  for (const key of Object.keys(options)) if (!Object.hasOwn(DEFAULT_LAYOUT, key)) fail(`Unknown layout setting: ${key}`);
+  for (const key of 'iterations relaxIterations batchIterations convergenceIterations maxTreeDepth'.split(' ') as ('iterations' | 'relaxIterations' | 'batchIterations' | 'convergenceIterations' | 'maxTreeDepth')[])
+    if (!isInt(options[key]) || options[key] < 1) fail(`Invalid layout.${key}`);
+  if (options.maxTreeDepth > 52) fail('layout.maxTreeDepth exceeds floating point precision');
+  for (const key of ['initialRadius', 'maxForce'] as const) if (!Number.isFinite(options[key]) || options[key] <= 0) fail(`Invalid layout.${key}`);
+  for (const key of ['convergenceThreshold', 'nodeRadius'] as const) if (!Number.isFinite(options[key]) || options[key] < 0) fail(`Invalid layout.${key}`);
+  if (options.finishFully !== undefined && typeof options.finishFully !== 'boolean') fail('Invalid layout.finishFully');
+  if (!isInt(options.seed)) fail('Invalid layout.seed');
+  if (!options.force || typeof options.force !== 'object') fail('force is required');
+  for (const key of Object.keys(options.force)) if (!Object.hasOwn(DEFAULT_LAYOUT.force, key)) fail(`Unknown force setting: ${key}`);
+  if (options.force.hubGravity > 10) fail('Invalid force.hubGravity');
+  if (options.force.familyPull > 10) fail('Invalid force.familyPull');
   for (const [key, value] of Object.entries(DEFAULT_LAYOUT.force)) {
     const actual = options.force[key as keyof ForceSettings];
-    if (typeof value === 'boolean' ? typeof actual !== 'boolean' : typeof actual !== 'number' || !Number.isFinite(actual) || actual < 0 || (['scalingRatio', 'slowDown', 'barnesHutTheta'].includes(key) && actual === 0)) throw new Error(`Invalid force.${key}`);
+    if (typeof value === 'boolean' ? typeof actual !== 'boolean' : typeof actual !== 'number' || !Number.isFinite(actual) || actual < 0 || (['scalingRatio', 'slowDown', 'barnesHutTheta'].includes(key) && actual === 0)) fail(`Invalid force.${key}`);
   }
 }

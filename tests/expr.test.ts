@@ -357,3 +357,12 @@ test('raw packaged worker supersedes within kind only, including queued evaluati
     expect((await applied).view).toBe(2); expect(await oldCount).toContain('Expression superseded'); expect(await latestCount).toEqual({ matched: n, total: n }); expect((await detail).view).toBe(2);
   } finally { p.dispose(); }
 });
+
+test('review: overlapping multi-char segment(-1) and single-valued boolean grouping stay exact', () => {
+  expect(evaluate(checked('note.x.segment("aa", -1)'), ctx({ x: 'aaa' }))).toBe('a');
+  const d = { ...defaultDeclaration('test@1'), columns: ['status'] };
+  const p = buildProjection([{ path: 'a.md', properties: { status: 'open' } }, { path: 'b.md', properties: { status: 'open' } }], d);
+  expect(expressionGroup(p, checked('note.status == "open"')).values).toEqual(['true']);
+  const empty = buildProjection([], d);
+  expect(expressionGroup(empty, checked('note.status == "open"')).values).toEqual([]);
+});

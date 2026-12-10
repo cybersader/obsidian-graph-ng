@@ -9,11 +9,11 @@ export interface NodeSizingValues { radius: number; prominence: number; compensa
  * when prominence exceeds 9x. This is not a slider convenience cap. */
 export const MAX_NODE_RADIUS = Math.floor(((2 ** 24 - 1) / 2.3 - 2) / (9 * 4));
 export function validateNodeRadius(radius: number) {
-  if (!Number.isFinite(radius) || radius <= 0 || radius > MAX_NODE_RADIUS) throw new Error(`Node radius must be greater than 0 and at most ${MAX_NODE_RADIUS} CSS px (binary32 geometry precision limit)`);
+  if (!Number.isFinite(radius) || radius <= 0 || radius > MAX_NODE_RADIUS) throw Error(`Node radius must be greater than 0 and at most ${MAX_NODE_RADIUS} CSS px (binary32 geometry precision limit)`);
 }
 export const legacySizing = (): NodeSizingPolicy => ({ policy: 'legacy', compensation: 1, floor: .3 });
 export function validateNodeSizing(s: NodeSizingPolicy) {
-  if (!s || Object.keys(s).some(k => !['policy', 'compensation', 'floor'].includes(k)) || !['legacy', 'predictable'].includes(s.policy) || !Number.isFinite(s.compensation) || s.compensation < 0 || s.compensation > 1 || !Number.isFinite(s.floor) || s.floor <= 0 || s.floor > 1) throw new Error('Sizing: compensation 0–100%; retained size greater than 0 and at most 100%');
+  if (!s || Object.keys(s).some(k => !['policy', 'compensation', 'floor'].includes(k)) || !['legacy', 'predictable'].includes(s.policy) || !Number.isFinite(s.compensation) || s.compensation < 0 || s.compensation > 1 || !Number.isFinite(s.floor) || s.floor <= 0 || s.floor > 1) throw Error('Sizing: compensation 0–100%; retained size greater than 0 and at most 100%');
 }
 export const sizingValues = (s: Settings): NodeSizingValues => ({ radius: s.nodeSize, prominence: 1 + s.visuals.degreeSizing, compensation: (s.nodeSizing ?? legacySizing()).compensation, floor: (s.nodeSizing ?? legacySizing()).floor, curve: s.visuals.degreeCurve });
 export function sizingSettings(s: Settings, v: NodeSizingValues): Settings {

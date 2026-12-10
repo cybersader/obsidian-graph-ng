@@ -58,5 +58,20 @@ export const MANGLED_PROPS = ['canvasEdgeTimer', 'prepareCanvasEdgeIndex', 'canv
   'deviceStore', 'applyButton', 'localGroups', 'finishPaint', 'setPresentation', 'rememberPointer', 'labelNeighbours',
   'clearMemberRows', 'canvasSelection', 'acceptPositions', 'carrierPinKey', 'syncNotesView', 'groupName',
   'restoreInput', 'bindToolbar', 'searchControls', 'jumpMode', 'reducedCanvas', 'selectionNames', 'replayAfterPaint', 'beforeLayoutPaint',
-  'graphicsTrial', 'finishDraft', 'deferredLayout', 'stageAnnouncement', 'idleLayoutText', 'layoutStopped', 'membersReady'];
-export const mangleProps = new RegExp(`^(?:${MANGLED_PROPS.join('|')})$`);
+  'graphicsTrial', 'finishDraft', 'deferredLayout', 'stageAnnouncement', 'idleLayoutText', 'layoutStopped', 'membersReady',
+  // Additional strictly main-private fields/methods verified by tests/gates.test.ts.
+  'partition', 'performanceControls', 'beginAttempt', 'memberGroupText', 'layoutActivity', 'permit', 'layoutOutcome',
+  'arrangeNotes', 'charges', 'canvasNodes', 'saveDevice', 'refreshPerformance', 'performanceChanged', 'pruned',
+  'setSourceIdentity', 'rememberLayout', 'forget', 'dropPartition', 'groupSource', 'prune', 'groupsAt',
+  'coordScratch', 'cameraSnapshot', 'clearViewState', 'vaultRefs', 'metaRefs', 'graphLeaves', 'vaultFile', 'groupsCallback', 'refreshLabels'];
+export const mangleProps = new RegExp(`^#|^(?:${MANGLED_PROPS.join('|')})$`);
+
+/** Worker-bundle-only private member names that esbuild may shorten. Verified by
+ * tests/gates.test.ts to never overlap DOM/ES/WebWorker/WebGPU/WASM APIs, worker IPC
+ * messages, shared core data contracts or string literals. */
+export const WORKER_MANGLED_PROPS = [
+  'queryOrder', 'familyDegree', 'oldForces', 'orderRevision', 'seedNodes', 'seedHistory',
+  'hubMass', 'wantsFrame', 'matchesKernelStorage', 'buildParts', 'watchdogMs', 'stepParts',
+  'usedCellCount', 'kernelStorage', 'stepResponsive', 'adapterColumns',
+];
+export const workerMangleProps = new RegExp(`^#|^(?:${WORKER_MANGLED_PROPS.join('|')})$`);

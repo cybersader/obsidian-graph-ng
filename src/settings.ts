@@ -1,3 +1,4 @@
+import { fail, isInt, isObj } from "./core/declaration";
 import { LAYOUT_ENGINES } from './layout-engine-policy';
 import { PERFORMANCE_MODES } from './performance';
 import { deviceDefaults, type DevicePreferences } from './device-performance';
@@ -102,41 +103,31 @@ export const defaultVisuals = (): Visuals => ({
   emphasis: 'adaptive', tierMinSize: 7, tierRings: true, focusEdges: true, offscreenPips: true, focusRipple: true, tierLegend: true, clickOpens: false, bridgesFirst: true, minimap: true, breadcrumb: true,
 });
 export const defaultExplore = (): ExploreSettings => ({ panelOpen: true, facetValues: 50, legendPageSize: 40, view: emptyView(), savedViews: [], disabledDerived: [] });
-const flags = ['edgeDirection', 'curvedEdges', 'hoverHighlight', 'groupHalos', 'autoPalette', 'labelFade', 'softwareEffects', 'carrierTint', 'carrierLod', 'zoomAdapt', 'tierRings', 'focusEdges', 'offscreenPips', 'focusRipple', 'tierLegend', 'labelPlates', 'clickOpens', 'bridgesFirst', 'minimap', 'breadcrumb'] as const;
-const unit = ['edgeOpacity', 'edgeColorMix', 'glow', 'dimOpacity', 'haloOpacity', 'carrierOpacity', 'carrierBridgeAccent'] as const;
-const counts = ['edgeDensityReference', 'curveSegments', 'glowMaxNodes', 'curvesMaxEdges', 'halosMaxGroups', 'hubsMaxGroups', 'carrierDensityReference'] as const;
+const flags = 'edgeDirection curvedEdges hoverHighlight groupHalos autoPalette labelFade softwareEffects carrierTint carrierLod zoomAdapt tierRings focusEdges offscreenPips focusRipple tierLegend labelPlates clickOpens bridgesFirst minimap breadcrumb'.split(' ');
+const unit = 'edgeOpacity edgeColorMix glow dimOpacity haloOpacity carrierOpacity carrierBridgeAccent'.split(' ');
+const counts = 'edgeDensityReference curveSegments glowMaxNodes curvesMaxEdges halosMaxGroups hubsMaxGroups carrierDensityReference'.split(' ');
 export function validateVisuals(v: unknown): asserts v is Visuals {
-  if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error('visuals must be an object');
-  const o = v as Record<string, unknown>, known = Object.keys(defaultVisuals());
-  for (const k of Object.keys(o)) if (!known.includes(k)) throw new Error(`Unknown visual setting: ${k}`);
-  for (const k of flags) if (typeof o[k] !== 'boolean') throw new Error(`visuals.${k} must be boolean`);
-  for (const k of unit) if (typeof o[k] !== 'number' || !(o[k] as number >= 0 && o[k] as number <= 1)) throw new Error(`visuals.${k} must be between 0 and 1`);
-  for (const k of counts) if (!Number.isSafeInteger(o[k]) || (o[k] as number) < 0) throw new Error(`visuals.${k} must be a nonnegative integer (0 disables)`);
-  if (typeof o.degreeSizing !== 'number' || !(o.degreeSizing >= 0 && o.degreeSizing <= 24)) throw new Error('visuals.degreeSizing must be between 0 and 24');
-  if (!DEGREE_CURVES.includes(o.degreeCurve as DegreeCurve)) throw new Error('visuals.degreeCurve must be sqrt, log, linear or legacy');
-  if (typeof o.curvature !== 'number' || !(o.curvature >= 0 && o.curvature <= .5)) throw new Error('visuals.curvature must be between 0 and 0.5');
-  if ((o.curveSegments as number) < 2 || (o.curveSegments as number) > 32) throw new Error('visuals.curveSegments must be 2–32');
-  if (!EDGE_MODES.includes(o.edgeMode as EdgeMode)) throw new Error('visuals.edgeMode must be all, focus or off');
-  if (o.edgeCompositing !== 'blend' && o.edgeCompositing !== 'density') throw new Error('visuals.edgeCompositing must be blend or density');
-  if (o.labelStyle !== 'anchored' && o.labelStyle !== 'ranked') throw new Error('visuals.labelStyle must be anchored or ranked');
-  if (!['full', 'reduced', 'off'].includes(o.motion as string)) throw new Error('visuals.motion must be full, reduced or off');
-  for (const [key, values] of [['carrierLines', ['auto', 'through', 'direct']], ['namePriority', ['connected', 'selection', 'all']], ['clickFraming', ['off', 'center', 'fit-neighbours']], ['cardPlacement', ['auto', 'side', 'sheet']]] as const) if (!(values as readonly unknown[]).includes(o[key])) throw new Error(`visuals.${key} must be ${values.join(', ')}`);
-  if (o.emphasis !== 'adaptive' && o.emphasis !== 'scale') throw new Error('visuals.emphasis must be adaptive or scale');
-  if (o.carrierBridge !== 'blend' && o.carrierBridge !== 'source') throw new Error('visuals.carrierBridge must be blend or source');
+  if (!isObj(v)) fail('visuals must be an object');
+  const o = v, known = Object.keys(defaultVisuals());
+  for (const k of Object.keys(o)) if (!known.includes(k)) fail(`Unknown visual setting: ${k}`);
+  for (const k of flags) if (typeof o[k] !== 'boolean') fail(`visuals.${k} must be boolean`);
+  for (const k of unit) if (typeof o[k] !== 'number' || !(o[k] as number >= 0 && o[k] as number <= 1)) fail(`visuals.${k} must be between 0 and 1`);
+  for (const k of counts) if (!isInt(o[k]) || (o[k] as number) < 0) fail(`visuals.${k} must be a nonnegative integer (0 disables)`);
+  for (const [k, lo, hi, msg] of [['degreeSizing', 0, 24, 'between 0 and 24'], ['curvature', 0, .5, 'between 0 and 0.5'], ['curveSegments', 2, 32, '2–32'], ['labelTierScale', 1, 1.6, '1–1.6'], ['tierMinSize', 0, 16, '0–16'], ['cameraAnimationMs', 0, 5000, '0–5000']] as const)
+    if (typeof o[k] !== 'number' || !((o[k] as number) >= lo && (o[k] as number) <= hi)) fail(`visuals.${k} must be ${msg}`);
+  for (const [key, values, msg] of [['degreeCurve', DEGREE_CURVES, 'sqrt, log, linear or legacy'], ['edgeMode', EDGE_MODES, 'all, focus or off'], ['edgeCompositing', ['blend', 'density'], 'blend or density'], ['labelStyle', ['anchored', 'ranked'], 'anchored or ranked'], ['motion', ['full', 'reduced', 'off'], 'full, reduced or off'], ['carrierLines', ['auto', 'through', 'direct']], ['namePriority', ['connected', 'selection', 'all']], ['clickFraming', ['off', 'center', 'fit-neighbours']], ['cardPlacement', ['auto', 'side', 'sheet']], ['emphasis', ['adaptive', 'scale'], 'adaptive or scale'], ['carrierBridge', ['blend', 'source'], 'blend or source']] as const)
+    if (!(values as readonly unknown[]).includes(o[key])) fail(`visuals.${key} must be ${msg ?? values.join(', ')}`);
   const { carrierSize: z, carrierLodNear: a, carrierLodFar: b } = o as Record<string, number>;
-  if (![z, a, b].every(x => typeof x === 'number') || !(z! > 0 && z! <= 4 && a! > 0 && a! < b! && b! <= 8)) throw new Error('visuals: need 0 < carrierSize ≤ 4 and 0 < carrierLodNear < carrierLodFar ≤ 8');
-  if (typeof o.labelTierScale !== 'number' || !(o.labelTierScale >= 1 && o.labelTierScale <= 1.6)) throw new Error('visuals.labelTierScale must be 1–1.6');
-  if (typeof o.tierMinSize !== 'number' || !(o.tierMinSize >= 0 && o.tierMinSize <= 16)) throw new Error('visuals.tierMinSize must be 0–16');
-  if (typeof o.cameraAnimationMs !== 'number' || !(o.cameraAnimationMs >= 0 && o.cameraAnimationMs <= 5000)) throw new Error('visuals.cameraAnimationMs must be 0–5000');
+  if (![z, a, b].every(x => typeof x === 'number') || !(z! > 0 && z! <= 4 && a! > 0 && a! < b! && b! <= 8)) fail('visuals: need 0 < carrierSize ≤ 4 and 0 < carrierLodNear < carrierLodFar ≤ 8');
 }
 export function validateExplore(v: unknown): asserts v is ExploreSettings {
-  if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error('explore must be an object');
-  const o = v as Record<string, unknown>;
-  for (const k of Object.keys(o)) if (!['panelOpen', 'facetValues', 'legendPageSize', 'view', 'savedViews', 'disabledDerived'].includes(k)) throw new Error(`Unknown explore setting: ${k}`);
+  if (!isObj(v)) fail('explore must be an object');
+  const o = v;
+  for (const k of Object.keys(o)) if (!['panelOpen', 'facetValues', 'legendPageSize', 'view', 'savedViews', 'disabledDerived'].includes(k)) fail(`Unknown explore setting: ${k}`);
   const d = o.disabledDerived;
-  if (!Array.isArray(d) || d.length > 64 || d.some(x => !x || typeof x !== 'object' || Object.keys(x).some(k => !['location', 'key', 'pattern'].includes(k)) || typeof x.location !== 'string' || x.location.length > 160 || typeof x.key !== 'string' || x.key.length > 4096 || typeof x.pattern !== 'string' || x.pattern.length > 64)) throw new Error('explore.disabledDerived must be at most 64 disabled derive records');
-  if (typeof o.panelOpen !== 'boolean') throw new Error('explore.panelOpen must be boolean');
-  for (const k of ['facetValues', 'legendPageSize'] as const) if (!Number.isSafeInteger(o[k]) || (o[k] as number) < 1 || (o[k] as number) > 10000) throw new Error(`explore.${k} must be 1–10000`);
+  if (!Array.isArray(d) || d.length > 64 || d.some(x => !x || typeof x !== 'object' || Object.keys(x).some(k => !['location', 'key', 'pattern'].includes(k)) || typeof x.location !== 'string' || x.location.length > 160 || typeof x.key !== 'string' || x.key.length > 4096 || typeof x.pattern !== 'string' || x.pattern.length > 64)) fail('explore.disabledDerived must be at most 64 disabled derive records');
+  if (typeof o.panelOpen !== 'boolean') fail('explore.panelOpen must be boolean');
+  for (const k of ['facetValues', 'legendPageSize'] as const) if (!isInt(o[k]) || (o[k] as number) < 1 || (o[k] as number) > 10000) fail(`explore.${k} must be 1–10000`);
   validateView(o.view); validateSaved(o.savedViews);
 }
 /** Saves folder prefixes as segments so view state stays settings-sharing safe. */
@@ -163,7 +154,7 @@ export function decodeText(v: unknown): unknown {
   if (Array.isArray(v)) return v.map(decodeText);
   if (v && typeof v === 'object') {
     const o = v as Record<string, unknown>, keys = Object.keys(o);
-    if (keys.length === 1 && keys[0] === '$text') { const parts = o.$text; if (!Array.isArray(parts) || parts.length > 4096 || parts.some(x => typeof x !== 'string' || x.length > TEXT_CHUNK)) throw new Error('Invalid encoded text'); return parts.join(''); }
+    if (keys.length === 1 && keys[0] === '$text') { const parts = o.$text; if (!Array.isArray(parts) || parts.length > 4096 || parts.some(x => typeof x !== 'string' || x.length > TEXT_CHUNK)) fail('Invalid encoded text'); return parts.join(''); }
     return Object.fromEntries(keys.map(k => [k, decodeText(o[k])]));
   }
   return v;
@@ -172,7 +163,7 @@ export function decodeText(v: unknown): unknown {
 export const persistedSettings = (s: Settings) => ({ ...s, declaration: { ...s.declaration, groups: s.declaration.groups.map(g => g.from === 'expr' ? { ...g, expr: encodeText(g.expr) } : g), colors: s.declaration.colors.map(c => c.predicate.kind === 'expr' ? { ...c, predicate: { ...c.predicate, expr: encodeText(c.predicate.expr) } } : c) }, explore: encodeText(s.explore) });
 // Include a possible trailing JSON comma when checking a serialized string token.
 function assertText(v: unknown): void {
-  if (typeof v === 'string') { if (OPAQUE_RUN.test(JSON.stringify(v) + ',')) throw new Error('Unsafe encoded text'); }
+  if (typeof v === 'string') { if (OPAQUE_RUN.test(JSON.stringify(v) + ',')) fail('Unsafe encoded text'); }
   else if (Array.isArray(v)) v.forEach(assertText);
   else if (v && typeof v === 'object') Object.values(v).forEach(assertText);
 }
@@ -186,7 +177,7 @@ export function settingsForSave(s: Settings) {
   for (const c of stored.declaration.colors) if (c.predicate.kind === 'expr') assertText(c.predicate.expr);
   // Encoding has its own shape bounds. Refuse a payload that our loader rejects.
   validateSettings({ ...settings, declaration: decodeText(stored.declaration), explore: decodeText(stored.explore) });
-  if (new TextEncoder().encode(JSON.stringify({ settings: stored })).byteLength > defaults('producer@1').maxSettingsBytes) throw new Error('Settings byte limit exceeded');
+  if (new TextEncoder().encode(JSON.stringify({ settings: stored })).byteLength > defaults('producer@1').maxSettingsBytes) fail('Settings byte limit exceeded');
   return stored;
 }
 /** Runtime settings include device preferences; GraphPlugin.saveData splits storage scopes. */
@@ -258,35 +249,35 @@ export function defaults(producer: string): Settings {
   };
 }
 export function validateSettings(v: unknown): asserts v is Settings {
-  if (!v || typeof v !== 'object') throw new Error('Settings must be an object');
+  if (!v || typeof v !== 'object') fail('Settings must be an object');
   const s = v as Settings, keys = Object.keys(defaults('producer@1'));
   validateNodeSizing(s.nodeSizing ?? legacySizing());
   if (s.nodeSizing?.policy === 'predictable') validateNodeRadius(s.nodeSize);
-  for (const k of Object.keys(s)) if (!keys.includes(k)) throw new Error(`Unknown setting: ${k}`);
-  if (s.settingsVersion !== 2) throw new Error('Unsupported settings version');
-  if (!Number.isSafeInteger(s.workerRestarts) || s.workerRestarts < 0) throw new Error('workerRestarts must be a nonnegative integer');
-  if (!PERFORMANCE_MODES.includes(s.performance) || typeof s.performanceDiagnostics !== 'boolean' || typeof s.performanceSuggestions !== 'boolean' || typeof s.performancePrompted !== 'boolean') throw new Error('Invalid performance settings');
-  if (typeof s.quickStart !== 'boolean') throw new Error('Invalid Quick start setting');
-  if (s.typeFilters !== undefined && typeof s.typeFilters !== 'boolean') throw new Error('Invalid Search box setting');
-  if (!LAYOUT_ENGINES.includes(s.layoutEngine)) throw new Error('Invalid layout engine');
+  for (const k of Object.keys(s)) if (!keys.includes(k)) fail(`Unknown setting: ${k}`);
+  if (s.settingsVersion !== 2) fail('Unsupported settings version');
+  if (!isInt(s.workerRestarts) || s.workerRestarts < 0) fail('workerRestarts must be a nonnegative integer');
+  if (!PERFORMANCE_MODES.includes(s.performance) || typeof s.performanceDiagnostics !== 'boolean' || typeof s.performanceSuggestions !== 'boolean' || typeof s.performancePrompted !== 'boolean') fail('Invalid performance settings');
+  if (typeof s.quickStart !== 'boolean') fail('Invalid Quick start setting');
+  if (s.typeFilters !== undefined && typeof s.typeFilters !== 'boolean') fail('Invalid Search box setting');
+  if (!LAYOUT_ENGINES.includes(s.layoutEngine)) fail('Invalid layout engine');
   validateDeclaration(s.declaration);
-  if (!s.ingest || !Number.isSafeInteger(s.ingest.chunkRows) || s.ingest.chunkRows < 1 || !Number.isFinite(s.ingest.budgetMs) || s.ingest.budgetMs <= 0) throw new Error('Invalid ingestion budget');
-  if (!s.cache || typeof s.cache.directory !== 'string' || (s.cache.directory !== '' && (!s.cache.directory.startsWith('cache/') || s.cache.directory.split('/').some(p => !p || p === '..' || p === '.') || /[\\:]/.test(s.cache.directory)))) throw new Error('Cache directory must be empty or a plugin-owned cache/ subdirectory');
-  if (!Number.isSafeInteger(s.cache.retainedArtifacts) || s.cache.retainedArtifacts < 0 || !Number.isSafeInteger(s.cache.maxRetainedBytes) || s.cache.maxRetainedBytes < 0) throw new Error('Invalid derived-cache retention budget');
-  if (!Number.isSafeInteger(s.cache.chunkBytes) || s.cache.chunkBytes < 4 || s.cache.chunkBytes > 1048576 || !Number.isSafeInteger(s.cache.maxGenerationBytes) || s.cache.maxGenerationBytes < s.cache.chunkBytes) throw new Error('Invalid cache byte budget');
-  if (!Number.isSafeInteger(s.maxSettingsBytes) || s.maxSettingsBytes < 1) throw new Error('Invalid settings byte budget');
-  if (!Number.isSafeInteger(s.maxProjectionBytes) || s.maxProjectionBytes < 1) throw new Error('Invalid projection byte budget');
-  for (const key of ['frameBackstopMs', 'shaderPollMs', 'contextRestoreTimeoutMs', 'cameraMinRatio', 'cameraMaxRatio', 'debounceMs', 'workerTimeoutMs', 'nodeSize', 'edgeSize', 'labelSize', 'groupRadius', 'groupCurveDivisor', 'groupEdgeHitRadius', 'groupCurveSamples', 'groupLoopScale', 'groupRingPadding', 'labelDensity', 'labelGridCellSize', 'labelRenderedSizeThreshold', 'edgeWidthScale'] as const) if (!Number.isFinite(s[key]) || s[key] <= 0) throw new Error(`${key} must be positive`);
-  for (const key of ['canvasMaxDetailNodes', 'canvasMaxDetailEdges', 'labelCandidateMultiplier', 'labelsMaxPerViewport', 'streamEveryIterations', 'groupLevel', 'groupCurveSamples', 'listPageSize', 'groupCanvasPageSize', 'cachedDeclarations'] as const) if (!Number.isSafeInteger(s[key]) || s[key] < (key === 'groupLevel' ? 0 : 1)) throw new Error(`Invalid ${key}`);
-  if (s.cameraMinRatio >= s.cameraMaxRatio) throw new Error('cameraMinRatio must be less than cameraMaxRatio');
-  for (const key of ['maxProjectionGroups', 'maxProjectionPairs', 'maxProjectionCarriers'] as const) if (!Number.isSafeInteger(s[key]) || s[key] < 0) throw new Error(`${key} must be a nonnegative integer (0 means unlimited)`);
-  for (const key of ['backgroundColor', 'nodeColor', 'edgeColor', 'groupColor', 'textColor'] as const) if (!/^#[0-9a-f]{6}$/i.test(s[key])) throw new Error(`${key} must be #rrggbb`);
-  if (typeof s.persistLayout !== 'boolean' || typeof s.projectionFile !== 'string') throw new Error('Invalid persistence or projectionFile');
-  if (s.projectionFile && (s.projectionFile.startsWith('/') || s.projectionFile.split('/').includes('..') || !s.projectionFile.endsWith('.json'))) throw new Error('projectionFile must be a vault-relative .json path');
-  if (!s.layout || typeof s.layout !== 'object') throw new Error('layout is required');
+  if (!s.ingest || !isInt(s.ingest.chunkRows) || s.ingest.chunkRows < 1 || !Number.isFinite(s.ingest.budgetMs) || s.ingest.budgetMs <= 0) fail('Invalid ingestion budget');
+  if (!s.cache || typeof s.cache.directory !== 'string' || (s.cache.directory !== '' && (!s.cache.directory.startsWith('cache/') || s.cache.directory.split('/').some(p => !p || p === '..' || p === '.') || /[\\:]/.test(s.cache.directory)))) fail('Cache directory must be empty or a plugin-owned cache/ subdirectory');
+  if (!isInt(s.cache.retainedArtifacts) || s.cache.retainedArtifacts < 0 || !isInt(s.cache.maxRetainedBytes) || s.cache.maxRetainedBytes < 0) fail('Invalid derived-cache retention budget');
+  if (!isInt(s.cache.chunkBytes) || s.cache.chunkBytes < 4 || s.cache.chunkBytes > 1048576 || !isInt(s.cache.maxGenerationBytes) || s.cache.maxGenerationBytes < s.cache.chunkBytes) fail('Invalid cache byte budget');
+  if (!isInt(s.maxSettingsBytes) || s.maxSettingsBytes < 1) fail('Invalid settings byte budget');
+  if (!isInt(s.maxProjectionBytes) || s.maxProjectionBytes < 1) fail('Invalid projection byte budget');
+  for (const key of 'frameBackstopMs shaderPollMs contextRestoreTimeoutMs cameraMinRatio cameraMaxRatio debounceMs workerTimeoutMs nodeSize edgeSize labelSize groupRadius groupCurveDivisor groupEdgeHitRadius groupCurveSamples groupLoopScale groupRingPadding labelDensity labelGridCellSize labelRenderedSizeThreshold edgeWidthScale'.split(' ') as (keyof Settings)[]) if (!Number.isFinite(s[key]) || (s[key] as number) <= 0) fail(`${key} must be positive`);
+  for (const key of 'canvasMaxDetailNodes canvasMaxDetailEdges labelCandidateMultiplier labelsMaxPerViewport streamEveryIterations groupLevel groupCurveSamples listPageSize groupCanvasPageSize cachedDeclarations'.split(' ') as (keyof Settings)[]) if (!isInt(s[key]) || (s[key] as number) < (key === 'groupLevel' ? 0 : 1)) fail(`Invalid ${key}`);
+  if (s.cameraMinRatio >= s.cameraMaxRatio) fail('cameraMinRatio must be less than cameraMaxRatio');
+  for (const key of 'maxProjectionGroups maxProjectionPairs maxProjectionCarriers'.split(' ') as (keyof Settings)[]) if (!isInt(s[key]) || (s[key] as number) < 0) fail(`${key} must be a nonnegative integer (0 means unlimited)`);
+  for (const key of 'backgroundColor nodeColor edgeColor groupColor textColor'.split(' ') as (keyof Settings)[]) if (!/^#[0-9a-f]{6}$/i.test(s[key] as string)) fail(`${key} must be #rrggbb`);
+  if (typeof s.persistLayout !== 'boolean' || typeof s.projectionFile !== 'string') fail('Invalid persistence or projectionFile');
+  if (s.projectionFile && (s.projectionFile.startsWith('/') || s.projectionFile.split('/').includes('..') || !s.projectionFile.endsWith('.json'))) fail('projectionFile must be a vault-relative .json path');
+  if (!s.layout || typeof s.layout !== 'object') fail('layout is required');
   validateLayout(s.layout);
   validateVisuals(s.visuals); validateExplore(s.explore);
-  if (s.nodeSize * (1 + s.visuals.degreeSizing) > MAX_NODE_RADIUS * 9) throw new Error('Hub radius exceeds geometry precision limit');
+  if (s.nodeSize * (1 + s.visuals.degreeSizing) > MAX_NODE_RADIUS * 9) fail('Hub radius exceeds geometry precision limit');
 }
 /** The recorded version makes the finite-limit upgrade one-time; later explicit zero remains opt-in. */
 const regexDerive = (g: unknown): g is { key?: unknown; transform: { pattern?: unknown } } => Boolean(g) && typeof g === 'object' && (g as { from?: unknown }).from === 'derived' && (g as { transform?: { kind?: unknown } }).transform?.kind === 'pattern';
@@ -303,17 +294,17 @@ export function disableRegexDerives(declaration: unknown, explore: Record<string
   return out;
 }
 export function upgradeSettings(input: unknown, producer: string): Settings {
-  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Settings must be an object');
+  if (!isObj(input)) fail('Settings must be an object');
   const old = structuredClone(input) as Partial<Settings>, base = defaults(producer);
   if (old.declaration) old.declaration = decodeText(old.declaration) as GraphDeclaration;
-  if (old.settingsVersion !== undefined && old.settingsVersion !== 2) throw new Error('Unsupported settings version');
+  if (old.settingsVersion !== undefined && old.settingsVersion !== 2) fail('Unsupported settings version');
   const explore = decodeText(old.explore ?? {}) as Partial<ExploreSettings> & Record<string, unknown>;
   // groupLevel indexes declared groups: removing regex groups before it shifts it down so it
   // keeps naming the same group; removing the selected group itself resets it to 0 (noted).
   const declared = (old.declaration as { groups?: unknown[] } | undefined)?.groups, level = old.groupLevel;
   const removed = Array.isArray(declared) ? declared.flatMap((g, i) => regexDerive(g) ? [i] : []) : [];
   const disabled = disableRegexDerives(old.declaration, explore);
-  if (removed.length && Number.isSafeInteger(level)) {
+  if (removed.length && isInt(level)) {
     if (removed.includes(level!)) { old.groupLevel = 0; const record = disabled.find(d => d.location === `declared group ${level! + 1}`); if (record) record.location = `${record.location} (was the selected group level; reset to the first group)`; }
     else old.groupLevel = level! - removed.filter(i => i < level!).length;
   }
@@ -341,17 +332,17 @@ export async function loadSettings(disk: SettingsDisk, path: string, producer: s
   try {
     const stat = await disk.stat(path); if (!stat) return { settings: fallback, data: undefined, persist: false };
     exists = true;
-    if (stat.size > fallback.maxSettingsBytes) throw new Error('Settings byte limit exceeded');
+    if (stat.size > fallback.maxSettingsBytes) fail('Settings byte limit exceeded');
     const text = await disk.read(path);
-    if (new TextEncoder().encode(text).byteLength > fallback.maxSettingsBytes) throw new Error('Settings byte limit exceeded');
+    if (new TextEncoder().encode(text).byteLength > fallback.maxSettingsBytes) fail('Settings byte limit exceeded');
     const data = JSON.parse(text);
-    if (!data || typeof data !== 'object' || Array.isArray(data) || !data.settings) throw new Error('Missing settings');
-    const settings = upgradeSettings(data.settings, producer), before = (data.settings.explore?.disabledDerived ?? []).length;
+    if (!isObj(data) || !data.settings) fail('Missing settings');
+    const settings = upgradeSettings(data.settings, producer), before = ((data.settings as { explore?: { disabledDerived?: unknown[] } }).explore?.disabledDerived ?? []).length;
     const added = settings.explore.disabledDerived.length - Math.min(before, settings.explore.disabledDerived.length);
     if (added > 0) notice(`Graph NG: ${added} regex-derived group${added === 1 ? ' was' : 's were'} disabled (regex transforms were removed). See Explore → Groups; use segment or prefix instead.`);
     return { settings, data, persist: true };
   } catch {
-    if (!exists) throw new Error('Could not inspect Graph NG settings; original left untouched');
+    if (!exists) fail('Could not inspect Graph NG settings; original left untouched');
     await disk.copy(path, `${path}.corrupt-${Date.now()}`);
     notice('Graph NG settings were invalid or oversized; original copied to quarantine before using defaults.');
     return { settings: fallback, data: undefined, persist: true };

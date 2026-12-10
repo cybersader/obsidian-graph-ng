@@ -1,3 +1,6 @@
+const nowMs = () => performance.now();
+import { fail } from "./core/declaration";
+const SUPERSEDED = 'Renderer superseded', zeroCanvas = (c?: HTMLCanvasElement) => { if (c) c.width = c.height = 0; };
 import { devicePerformance, deviceTier } from './performance';
 import { namedViewState, stateChip, type ViewState } from './view-state';
 import { groupDisplay } from './core/explore';
@@ -6,7 +9,7 @@ import { carrierPairs, carrierThrough, carrierFocus, carrierAdmitted } from './c
 import { CanvasEdgeIndex, CANVAS_INDEX_ROWS } from './canvas-edge-index';
 import { renderPath, type RenderProjection } from './render-projection';
 import type { Settings } from './settings';
-import { adaptiveRadius, PickGrid, PositionBounds, positionTexture, incidentEdges, focusTiers, tintedEdge, edgeBucket, tierNode, tierEdge, tierLabel, segmentDistance, shownTier, shownEdgeTier, tierCounts, tierLift, liftRadius, strongEdge, focusAlpha, offscreenPips, TIERS, ALL_TIERS, PIP_DIRECTIONS, canvasDetailEdges, CanvasViewport, resizeDrawingBuffer, LABEL_RATIOS, PATH_EDGE, pathStroke } from './render-data';
+import { adaptiveRadius, PickGrid, PositionBounds, incidentEdges, focusTiers, tintedEdge, edgeBucket, tierNode, tierEdge, tierLabel, segmentDistance, shownTier, shownEdgeTier, tierCounts, tierLift, liftRadius, strongEdge, focusAlpha, offscreenPips, TIERS, ALL_TIERS, PIP_DIRECTIONS, canvasDetailEdges, CanvasViewport, resizeDrawingBuffer, LABEL_RATIOS, PATH_EDGE, pathStroke } from './render-data';
 import { readTheme, type GraphTheme } from './render-theme';
 import { baseRadius, sizedRadius, sizingSettings, type NodeSizingValues } from './node-sizing';
 import { buildLabels, rankFocus, type LabelAtlas } from './render-labels';
@@ -48,19 +51,21 @@ uniform sampler2D palette;
 uniform sampler2D nodeColors;
 uniform sampler2D nodeState;
 uniform sampler2D lensPositions;
-uniform float lensBlend;
 uniform int lensAnchor;
 uniform int positionWidth;
+uniform int hovered;
+uniform int edgeNote;
+uniform int selected;
+uniform int focusNode;
+uniform int layer;
+uniform int tierMask;
 uniform vec2 center;
 uniform vec2 viewport;
+uniform vec2 pulse;
+uniform float lensBlend;
 uniform float scale;
 uniform float nodeSize;
 uniform float pixelRatio;
-uniform int hovered;
-uniform int edgeNote;
-uniform vec2 pulse;
-uniform int selected;
-uniform int focusNode;
 uniform float focus;
 uniform float dim;
 uniform float carrierAlpha;
@@ -68,8 +73,6 @@ uniform float carrierFold;
 uniform float carrierSize;
 uniform float inkShare;
 uniform float focusOnly;
-uniform int layer;
-uniform int tierMask;
 uniform float minSize;
 uniform float emphasis;
 uniform float rings;
@@ -285,7 +288,8 @@ void main() {
  float core = 1. - smoothstep(.92, 1., d), ring = smoothstep(.74, .8, d);
  float a = core * tint.a * mix(.62, 1., ring); outputColor = vec4(tint.rgb * mix(.7, 1.08, ring) * a, a);
 }`;
-const UNIFORMS = ['lensPositions', 'lensBlend', 'lensAnchor', 'positions', 'palette', 'nodeColors', 'nodeState', 'positionWidth', 'center', 'viewport', 'scale', 'nodeSize', 'pixelRatio', 'hovered', 'edgeNote', 'pulse', 'selected', 'focusNode', 'focus', 'dim', 'glow', 'edgeSize', 'edgeHovered', 'segments', 'curvature', 'edgeAlpha', 'direction', 'colorMix', 'inkShare', 'fadeLength', 'focusOnly', 'labelAlpha', 'labelCut', 'atlas', 'outline', 'plates', 'discAlpha', 'hub', 'carrierAlpha', 'carrierFold', 'carrierSize', 'layer', 'tierMask', 'minSize', 'emphasis', 'rings', 'strong'];
+const UNIFORMS = 'lensPositions lensAnchor positions palette atlas nodeColors nodeState positionWidth hovered selected focusNode edgeHovered edgeNote tierMask segments layer lensBlend scale nodeSize pixelRatio edgeSize focus dim emphasis carrierAlpha carrierFold carrierSize minSize rings strong curvature edgeAlpha direction colorMix inkShare fadeLength focusOnly labelAlpha labelCut plates glow discAlpha hub center viewport pulse outline'.split(' ');
+const nameCollator = new Intl.Collator();
 interface Program { handle: WebGLProgram; uniforms: Record<string, WebGLUniformLocation | null> }
 interface Camera { x: number; y: number; ratio: number }
 /** Runtime view masks from the worker's explore result; colors stay worker-computed. */
@@ -431,6 +435,7 @@ export class DetailRenderer {
   private lensRows: LensConnection[] = [];
   private interestMemo?: { key: unknown[]; score: Scorer };
   private lensBytes = new Float32Array();
+  private coordScratch?: Float32Array;
   private lensRadius = 0;
   private lensLabelWidth = 0;
   private lensRevision = 0;
@@ -555,7 +560,7 @@ export class DetailRenderer {
   private crumbTrail: Breadcrumb;
   private limitChip: ReturnType<typeof zoomChip>;
   static async create(container: HTMLElement, p: RenderProjection, positions: Float32Array, visible: Uint8Array, settings: Settings, onNode: (i: number) => void, onZoomOut: () => void, colors: Uint32Array, current = () => true, software = false, onUnavailable = onZoomOut, view: RenderView = {}) {
-    await yieldTask(); if (!current()) throw new Error('Renderer superseded');
+    await yieldTask(); if (!current()) fail(SUPERSEDED);
     let renderer: DetailRenderer | undefined;
     try {
       renderer = new DetailRenderer(container, p, positions, visible, settings, onNode, onZoomOut, colors, software, onUnavailable, view);
@@ -563,9 +568,9 @@ export class DetailRenderer {
       const slots = renderer.programs;
       // A lost or replaced setup does not own the renderer's recovery listener.
       try { await renderer.initialize(); } catch (error) { if (renderer.disposed || renderer.setupCurrent(slots)) throw error; }
-      if (!current()) throw new Error('Renderer superseded');
+      if (!current()) fail(SUPERSEDED);
       await renderer.prepareLabels(current);
-      if (!current()) throw new Error('Renderer superseded');
+      if (!current()) fail(SUPERSEDED);
       renderer.draw(); renderer.canvas.style.visibility = ''; renderer.prepareCanvasEdgeIndex(); return renderer;
     } catch (error) {
       if (renderer) renderer.dispose();
@@ -574,7 +579,7 @@ export class DetailRenderer {
     }
   }
   constructor(private container: HTMLElement, readonly projection: RenderProjection, public positions: Float32Array, visible: Uint8Array, private settings: Settings, private onNode: (i: number) => void, private onZoomOut: () => void, colors: Uint32Array, software = false, private onUnavailable = onZoomOut, view: RenderView = {}) {
-    let started = performance.now();
+    let started = nowMs();
     this.grid = this.makeBounds(positions, visible, view);
     const { minX, minY, width, height } = this.grid; this.cameraFrame = { minX, minY, width, height };
     this.edges = incidentEdges(projection);
@@ -582,9 +587,9 @@ export class DetailRenderer {
     this.carrierCount = projection.carrierNodes.reduce((n, v) => n + +!!v, 0);
     this.labelCarrierSize = settings.visuals.carrierSize;
     this.keep = 1; this.sizes = degreeSizes(projection.offsets, settings.visuals.degreeSizing, settings.visuals.degreeCurve); this.edgeOn = new Uint8Array(projection.source.length).fill(1); this.edgeTier = new Uint8Array(projection.source.length);
-    this.timings.grid = performance.now() - started; started = performance.now();
+    this.timings.grid = nowMs() - started; started = nowMs();
     this.theme = readTheme(container, settings);
-    this.timings.theme = performance.now() - started; started = performance.now();
+    this.timings.theme = nowMs() - started; started = nowMs();
     this.canvas = document.createElement('canvas'); this.canvas.className = 'graph-ng-detail'; this.canvas.tabIndex = 0; this.canvas.style.touchAction = 'none'; container.append(this.canvas);
     this.overlay = container.createDiv ? container.createDiv({ cls: 'graph-ng-overlay' }) : container.appendChild(el('div', '', 'graph-ng-overlay'));
     const help = this.overlay.appendChild(el('span', 'Graph notes. Arrows select, Enter opens, R cycles relationships, L toggles connection rings, Shift+F10 opens the menu, Alt+Left goes back, Escape clears.', 'graph-ng-screen-reader'));
@@ -612,11 +617,11 @@ export class DetailRenderer {
     this.panels = [stack, this.miniMap.root];
     this.resize();
     this.gl = software ? null : this.canvas.getContext('webgl2', { antialias: false, alpha: false, preserveDrawingBuffer: false });
-    this.timings.context = performance.now() - started;
+    this.timings.context = nowMs() - started;
     this.gpu = Boolean(this.gl);
     if (!this.gl) {
       this.canvasHint = stack.appendChild(el('small', '', 'graph-ng-summary-chip'));
-      this.ctx = this.canvas.getContext('2d'); if (!this.ctx) { this.canvas.remove(); this.overlay.remove(); throw new Error('CANVAS_UNAVAILABLE'); }
+      this.ctx = this.canvas.getContext('2d'); if (!this.ctx) { this.canvas.remove(); this.overlay.remove(); fail('CANVAS_UNAVAILABLE'); }
     }
     this.packState(); this.setView(visible, view, false); if (!view.loading) this.fitAll(0);
     this.overlay.hidden = !!view.loading;
@@ -624,7 +629,7 @@ export class DetailRenderer {
     this.layoutActive = !!view.loading; input.attach(this.container);
     this.media.addEventListener('change', this.refreshTheme);
     this.motionMedia.addEventListener('change', this.motionChanged);
-    this.observer = new ResizeObserver(() => { const changed = this.resize(); this.syncTools(); if (changed && this.ready) void this.prepareLabels(() => !this.disposed).catch(() => {}); }); this.observer.observe(container);
+    this.observer = new ResizeObserver(() => { const changed = this.resize(); this.syncTools(); if (changed && this.ready) this.refreshLabels(); }); this.observer.observe(container);
     this.panelObserver = new ResizeObserver(() => { if (this.measurePanels()) this.refresh(); }); for (const el of this.panels) this.panelObserver.observe(el);
   }
   /** Cache overlay panel rects in overlay coordinates; true when any changed. */
@@ -633,8 +638,11 @@ export class DetailRenderer {
     this.panelRects = next; return next.some((r, i) => r.some((v, j) => v !== old[i]?.[j]));
   }
   private packState() {
-    const packed = positionTexture(this.positions); this.positionWidth = packed.width; this.positionHeight = packed.height;
-    const cells = packed.width * packed.height * 4; this.stateBytes = new Uint8Array(cells); this.colorBytes = new Uint8Array(cells); this.lensBytes = new Float32Array(cells);
+    const count = this.positions.length / 2;
+    this.positionWidth = Math.max(1, Math.min(2048, count));
+    this.positionHeight = Math.max(1, Math.ceil(count / this.positionWidth));
+    const cells = this.positionWidth * this.positionHeight * 4;
+    this.stateBytes = new Uint8Array(cells); this.colorBytes = new Uint8Array(cells); this.lensBytes = new Float32Array(cells);
   }
   /** Apply worker view masks without rebuilding the renderer. O(n + m), no worker calls. An active
    * neighbourhood mask is re-applied over the new host filter. */
@@ -644,7 +652,7 @@ export class DetailRenderer {
   /** Clear the visit history; an open card stays as its only entry and drops its stale Back/Forward. */
   clearTrail() { const n = this.card.node; this.card.history.clear(); if (n >= 0) { this.card.history.visit(n); this.card.render(); } this.refresh(); }
   private applyView(filterVisible: Uint8Array, view: RenderView, upload = true) {
-    const started = performance.now(), n = filterVisible.length, p = this.projection;
+    const started = nowMs(), n = filterVisible.length, p = this.projection;
     invalidateSearch(this.canvas, true); this.input?.gestures.cancel();
     const visibleChanged = filterVisible !== this.filterVisible || view.collapsed !== this.view.collapsed || view.groupCodes !== this.view.groupCodes;
     this.selectionNames = undefined; this.filterVisible = filterVisible; this.view = view; this.groupCount = view.groupLabels?.length ?? 0; if (view.colors && view.colors.length === filterVisible.length) this.colors = view.colors;
@@ -670,10 +678,10 @@ export class DetailRenderer {
     if (this.lensAnchor >= 0) { if (!render[this.lensAnchor]) this.setLens(-1); this.rebuildLens(); }
     this.updateSizingRange();
     this.replayViewHover();
-    this.timings.view = performance.now() - started;
+    this.timings.view = nowMs() - started;
     if (!upload) return;
     if (this.gl && this.ready && !this.lost) this.uploadView();
-    if (visibleChanged && this.ready) void this.prepareLabels(() => !this.disposed).catch(() => {});
+    if (visibleChanged && this.ready) this.refreshLabels();
     this.refresh();
   }
   private replayViewHover() {
@@ -713,16 +721,19 @@ export class DetailRenderer {
   private layoutActive = false;
   private followLayout = true;
   private labelsPending = false;
+  /** Plain camera snapshot so async handoffs never retain a disposed DetailRenderer. */
+  cameraSnapshot() { return this.followLayout ? undefined : { centerX: this.centerX, centerY: this.centerY, scale: this.scale, followLayout: false as const }; }
   /** A preview and its replacement have different normalized frames. Preserve world center/scale,
    * including gestures made while the replacement was preparing, and keep follow cancelled. */
-  adoptCamera(previous?: DetailRenderer) {
+  adoptCamera(previous?: DetailRenderer | { centerX: number; centerY: number; scale: number; followLayout?: boolean }) {
     if (!this.followLayout) return true; // a gesture on the replacement is newer
-    if (!previous || previous.followLayout) return false;
+    const snap = previous instanceof DetailRenderer ? previous.cameraSnapshot() : previous;
+    if (!snap || snap.followLayout) return false;
     this.followLayout = false;
     const f = this.cameraFrame;
     // Both limits must admit the held world scale, even when the new extent changes sharply.
-    this.handoffRatio = this.fit / previous.scale;
-    this.setCamera((previous.centerX - f.minX) / f.width, (previous.centerY - f.minY) / f.height, this.handoffRatio);
+    this.handoffRatio = this.fit / snap.scale;
+    this.setCamera((snap.centerX - f.minX) / f.width, (snap.centerY - f.minY) / f.height, this.handoffRatio);
     return true;
   }
   /** Keep pan/zoom and the last layout, suppress stale labels and picking until adoption.
@@ -740,22 +751,22 @@ export class DetailRenderer {
           if (view !== this.view || filter !== this.filterVisible) { Object.assign(this, this.coordinateState(positions, this.filterVisible, this.view)); this.discData = this.discs(this.halos, this.hubs); }
           if (changed && this.gl && this.usable) this.uploadCoordinates();
         }
-      } catch (e) { throw new Error(`Last-good CPU coordinates retained; GPU recovery uncertain: ${e}`); }
+      } catch (e) { fail(`Last-good CPU coordinates retained; GPU recovery uncertain: ${e}`); }
       finally {
         if (committed) { this.labelsPending = false; if (this.followLayout) this.fitAll(); }
-        else if (this.labelsPending) void this.prepareLabels(() => !this.disposed).catch(() => {});
+        else if (this.labelsPending) this.refreshLabels();
         this.prepareCanvasEdgeIndex(); this.anchorKey = []; this.rankedKey = []; this.overlay.hidden = !!this.view.loading; syncJumpReady(this.canvas); this.refresh();
       }
     };
   }
   /** Progressed frames retain the camera frame. Live Apply keeps input attached. */
   streamPositions(next: Float32Array, paint: boolean | 'drawing' = false) {
-    if (!(this.view.loading || this.layoutActive) || !this.usable || next.length !== this.positions.length) throw new Error('Layout preview unavailable');
+    if (!(this.view.loading || this.layoutActive) || !this.usable || next.length !== this.positions.length) fail('Layout preview unavailable');
     const previous = this.positions;
     if (this.plainPreview(this.view)) {
       this.grid = new PositionBounds(next, this.filterVisible); this.picker = undefined; this.display = next;
     } else {
-      if (!next.every(Number.isFinite)) throw new Error('Layout preview unavailable');
+      if (!next.every(Number.isFinite)) fail('Layout preview unavailable');
       const geometry = this.coordinateState(next, this.filterVisible, this.view, false), prior = this.canvasIndex;
       // While arranging, sample by membership, never by another pose's spatial order.
       // applyView replaces the index when drawable classes change; collapsed masks may be newly allocated.
@@ -781,44 +792,50 @@ export class DetailRenderer {
     const revision = ++this.coordinateRevision; ++this.labelsRevision;
     const same = generationCurrent(() => [this.coordinateRevision, this.labelsRevision, this.positions, this.view, this.filterVisible, this.theme, this.width, this.height, this.settings.nodeSize, this.settings.labelSize, this.settings.labelDensity, this.settings.labelGridCellSize, this.settings.labelsMaxPerViewport, this.settings.labelCandidateMultiplier, this.settings.visuals.labelTierScale, this.settings.visuals.hubsMaxGroups, this.settings.visuals.halosMaxGroups]);
     const valid = () => current() && this.usable && same();
-    const check = () => { if (!valid()) throw new Error('Coordinate generation changed or renderer unavailable'); };
-    check(); if (next.length !== this.projection.nodeCount * 2) throw new Error('RENDER_POSITION_COUNT');
-    const started = performance.now();
+    const check = () => { if (!valid()) fail('Coordinate generation changed or renderer unavailable'); };
+    check(); if (next.length !== this.projection.nodeCount * 2) fail('RENDER_POSITION_COUNT');
+    const started = nowMs();
     for (let i = 0; i < next.length; i++) {
-      if (!Number.isFinite(next[i])) throw new Error('RENDER_NONFINITE_POSITION');
+      if (!Number.isFinite(next[i])) fail('RENDER_NONFINITE_POSITION');
       if (i % 8192 === 0) { await yieldTask(); check(); }
     }
     let prepared: (ReturnType<DetailRenderer['coordinateState']> & { positions: Float32Array; atlas: LabelAtlas; discData: Float32Array[]; homeRatio: number }) | undefined;
     const geometry = this.coordinateState(next, this.filterVisible, this.view);
     await yieldTask(); check();
-    const atlas = await buildLabels(this.projection, { ...this.cameraFrame, positions: next, visible: geometry.visible }, this.sizingSettings(), this.width, this.height, this.theme.font, valid);
+    const atlas = await buildLabels(this.projection, { ...this.cameraFrame, positions: next, visible: geometry.visible }, this.sizingSettings(), this.width, this.height, this.theme.font, valid, geometry.visible, !!this.gl);
     check();
     prepared = { ...geometry, positions: next, atlas, discData: this.discs(geometry.halos, geometry.hubs), homeRatio: this.layoutRatio(geometry.grid) };
-    this.timings.coordinates = performance.now() - started;
+    this.timings.coordinates = nowMs() - started;
     let previous: typeof prepared | undefined, committed = false;
-    const upload = () => { if (this.gl) { if (!this.usable) throw new Error('GPU context unavailable'); this.uploadCoordinates(); this.uploadLabels(); if (this.gl.isContextLost() || this.gl.getError() !== this.gl.NO_ERROR) throw new Error('GPU coordinate upload failed'); } };
+    const upload = () => { if (this.gl) { if (!this.usable) fail('GPU context unavailable'); this.uploadCoordinates(); this.uploadLabels(false); if (this.gl.isContextLost() || this.gl.getError() !== this.gl.NO_ERROR) fail('GPU coordinate upload failed'); } };
     const rollback = () => {
-      if (!previous || revision !== this.coordinateRevision || this.disposed || (committed && this.positions !== next)) throw new Error('Coordinate rollback owner changed; recovery uncertain');
+      if (!previous || revision !== this.coordinateRevision || this.disposed || (committed && this.positions !== next)) fail('Coordinate rollback owner changed; recovery uncertain');
       Object.assign(this, previous); committed = false;
-      try { upload(); this.refresh(); }
-      catch (error) { throw new Error(`Last-good CPU coordinates retained; GPU recovery uncertain: ${error}`); }
+      try {
+        upload();
+        if (this.gl && this.atlas && !this.atlas.canvas.width && (this.atlas.size ?? 0) > 1) this.refreshLabels();
+        this.refresh();
+      } catch (error) { fail(`Last-good CPU coordinates retained; GPU recovery uncertain: ${error}`); }
     };
     return {
       current: () => !!prepared && !committed && valid(),
       commit: () => {
-        if (!prepared || committed) throw new Error('Coordinate token already consumed'); check();
+        if (!prepared || committed) fail('Coordinate token already consumed'); check();
         previous = Object.fromEntries(Object.keys(prepared).map(key => [key, (this as unknown as Record<string, unknown>)[key]])) as typeof prepared;
         try {
           Object.assign(this, prepared); this.anchorKey = []; this.rankedKey = []; upload(); committed = true;
           this.replayViewHover();
           this.refresh();
         } catch (error) {
-          try { rollback(); } catch (restore) { throw new Error(`${error}; ${restore}`); }
+          try { rollback(); } catch (restore) { fail(`${error}; ${restore}`); }
           throw error;
         }
       },
       rollback,
-      discard: () => { prepared = previous = undefined; }
+      discard: () => {
+        if (prepared?.atlas.canvas && prepared.atlas.canvas.width > 1 && (!committed || this.gl)) zeroCanvas(prepared.atlas.canvas);
+        prepared = previous = undefined;
+      }
     };
   }
   private choosePolicy() {
@@ -859,15 +876,15 @@ export class DetailRenderer {
       }
       // COMPILE_STATUS/LINK_STATUS can synchronously wait hundreds of milliseconds.
       // The extension's completion query is nonblocking; defer status until ready.
-      gl.linkProgram(handle); const deadline = performance.now() + this.settings.workerTimeoutMs;
+      gl.linkProgram(handle); const deadline = nowMs() + this.settings.workerTimeoutMs;
       await yieldTask();
       for (;;) {
-        if (!current()) throw new Error('Renderer superseded');
+        if (!current()) fail(SUPERSEDED);
         if (!parallel || gl.getProgramParameter(handle, parallel.COMPLETION_STATUS_KHR)) break;
-        if (performance.now() > deadline) throw new Error('GL_COMPILE_TIMEOUT');
+        if (nowMs() > deadline) fail('GL_COMPILE_TIMEOUT');
         await new Promise<void>(resolve => setTimeout(resolve, this.settings.shaderPollMs));
       }
-      if (!gl.getProgramParameter(handle, gl.LINK_STATUS)) throw new Error(`GL_LINK: ${gl.getProgramInfoLog(handle)}`);
+      if (!gl.getProgramParameter(handle, gl.LINK_STATUS)) fail(`GL_LINK: ${gl.getProgramInfoLog(handle)}`);
       const uniforms: Program['uniforms'] = {};
       for (const name of UNIFORMS) uniforms[name] = gl.getUniformLocation(handle, name);
       return { handle, uniforms };
@@ -899,8 +916,8 @@ export class DetailRenderer {
     const current = () => this.setupCurrent(slots);
     let error: unknown;
     await Promise.all(([[edgeVertex, solidFragment], [nodeVertex, nodeFragment], [labelVertex, labelFragment], [discVertex, discFragment], [densityVertex, densityFragment]] as const).map(async ([v, f], i) => {
-      const start = performance.now();
-      try { staged[i] = await this.program(v, f, () => !error && current()); this.timings[`program${i + 1}`] = performance.now() - start; }
+      const start = nowMs();
+      try { staged[i] = await this.program(v, f, () => !error && current()); this.timings[`program${i + 1}`] = nowMs() - start; }
       catch (e) { error ??= e; }
     }));
     if (error || !current()) { staged.forEach(p => gl.deleteProgram(p.handle)); throw error ?? new Error('Renderer superseded'); }
@@ -908,15 +925,15 @@ export class DetailRenderer {
     // ResizeObserver may fire while parallel shader compilation is pending.
     // Resizing that drawing buffer synchronously waits on the driver; apply its
     // latest CSS size only after all program completion polls have finished.
-    await this.waitForResize(); if (!current()) throw new Error('Renderer superseded'); this.resize(true);
-    const uploadStart = performance.now(), max = gl.getParameter(gl.MAX_TEXTURE_SIZE);
-    if (this.positionWidth > max || this.positionHeight > max || this.theme.palette.length / 1024 > max) throw new Error('GL_TEXTURE_LIMIT');
+    await this.waitForResize(); if (!current()) fail(SUPERSEDED); this.resize(true);
+    const uploadStart = nowMs(), max = gl.getParameter(gl.MAX_TEXTURE_SIZE);
+    if (this.positionWidth > max || this.positionHeight > max || this.theme.palette.length / 1024 > max) fail('GL_TEXTURE_LIMIT');
     for (let unit = 0; unit < 6; unit++) this.texture(unit);
     this.uploadPalette(); this.uploadLens();
     for (let i = 0; i < 2; i++) { const vao = gl.createVertexArray()!; this.vaos.push(vao); gl.bindVertexArray(vao);
       if (i === 0) { this.integer(0, this.projection.source); this.integer(1, this.projection.target); this.integer(2, this.carrierGeometry.enabled); this.integer(3, this.edgeTier); }
       else { this.buffer(this.sizes); this.floatAttribute(0, 1, 0, 0); }
-      await yieldTask(); if (!current()) throw new Error('Renderer superseded');
+      await yieldTask(); if (!current()) fail(SUPERSEDED);
     }
     gl.bindVertexArray(this.vaos[0]!); this.integer(4, this.lineRanks); this.integer(5, this.carrierGeometry.ends);
     gl.bindVertexArray(this.vaos[1]!); this.integer(1, this.carrierGeometry.nodes);
@@ -933,9 +950,9 @@ export class DetailRenderer {
       gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(indices), gl.STATIC_DRAW);
     }
     gl.bindVertexArray(null); this.uploadView();
-    this.timings.upload = performance.now() - uploadStart;
+    this.timings.upload = nowMs() - uploadStart;
     gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-    await this.waitForResize(); if (!current()) throw new Error('Renderer superseded'); this.resize(true); this.ready = true; if (this.gl && deviceTier(undefined, undefined, this.gl.getParameter(this.gl.MAX_TEXTURE_SIZE), /swiftshader|llvmpipe|software/i.test(String(this.gl.getParameter(this.gl.RENDERER)))) === 'low') devicePerformance.tier = 'low'; if (this.atlas) this.uploadLabels(); this.refresh();
+    await this.waitForResize(); if (!current()) fail(SUPERSEDED); this.resize(true); this.ready = true; if (this.gl && deviceTier(undefined, undefined, this.gl.getParameter(this.gl.MAX_TEXTURE_SIZE), /swiftshader|llvmpipe|software/i.test(String(this.gl.getParameter(this.gl.RENDERER)))) === 'low') devicePerformance.tier = 'low'; if (this.atlas) { if (this.atlas.canvas.width > 0) this.uploadLabels(); else this.refreshLabels(); } this.refresh();
   }
   /** Lazy, at most 2048² RGBA8 pixels (16 MiB). CSS resolution avoids multiplying
    * memory by DPR². Reallocate once per size; failed sizes use Blend until resize/restore. */
@@ -967,11 +984,16 @@ export class DetailRenderer {
   }
   private uploadTiers(view = false) { this.bytes(4, this.stateBytes); this.arrayData(this.buffers[3]!, this.edgeTier); if (view || this.carrierGeometry.groups.length) { this.arrayData(this.buffers[5]!, this.lineRanks); this.arrayData(this.buffers[7]!, this.carrierGeometry.nodes); } }
   private uploadCoordinates(allocate = false) {
-    const gl = this.gl!, packed = positionTexture(this.display, this.positionWidth);
-    if (packed.width !== this.positionWidth || packed.height !== this.positionHeight) throw new Error('Coordinate texture size changed');
+    const gl = this.gl!, expected = this.positionWidth * this.positionHeight * 2;
+    if (this.display.length > expected) fail('Coordinate texture size changed');
+    let data = this.display;
+    if (data.length !== expected) {
+      if (!this.coordScratch || this.coordScratch.length !== expected) this.coordScratch = new Float32Array(expected);
+      this.coordScratch.set(data); data = this.coordScratch;
+    }
     this.textureUnit(0);
-    if (allocate) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG32F, packed.width, packed.height, 0, gl.RG, gl.FLOAT, packed.data);
-    else gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, packed.width, packed.height, gl.RG, gl.FLOAT, packed.data);
+    if (allocate) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG32F, this.positionWidth, this.positionHeight, 0, gl.RG, gl.FLOAT, data);
+    else gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, this.positionWidth, this.positionHeight, gl.RG, gl.FLOAT, data);
     this.uploadDiscs();
   }
   private uploadDiscs() {
@@ -979,33 +1001,43 @@ export class DetailRenderer {
     for (let i = 0; i < 2; i++) { this.arrayData(this.discBuffers[i]!, this.discData[i]!, gl.DYNAMIC_DRAW); }
   }
   private uploadPalette() { const gl = this.textureUnit(1); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 256, this.theme.palette.length / 1024, 0, gl.RGBA, gl.UNSIGNED_BYTE, this.theme.palette); this.paletteUploads++; }
+  private refreshLabels() { void this.prepareLabels(() => !this.disposed).catch(() => {}); }
   private async prepareLabels(current: () => boolean) {
     this.labelsPending = true;
     if (this.view.loading || this.layoutActive) return;
     const revision = ++this.labelsRevision, w = this.width, h = this.height;
     const valid = () => !this.disposed && revision === this.labelsRevision && current();
-    const started = performance.now();
-    const atlas = await buildLabels(this.projection, { ...this.cameraFrame, positions: this.positions, visible: this.visible }, this.sizingSettings(), w, h, this.theme.font, valid);
-    this.timings.labels = performance.now() - started;
-    if (!valid()) return; this.labelsPending = false; this.atlas = atlas; if (this.gl && this.ready && !this.lost) this.uploadLabels(); this.refresh();
+    const started = nowMs();
+    const atlas = await buildLabels(this.projection, { ...this.cameraFrame, positions: this.positions, visible: this.visible }, this.sizingSettings(), w, h, this.theme.font, valid, this.visible, !!this.gl);
+    this.timings.labels = nowMs() - started;
+    if (!valid()) { if (atlas.canvas.width > 1) zeroCanvas(atlas.canvas); return; }
+    if (this.atlas && this.atlas !== atlas && this.atlas.canvas.width > 1) zeroCanvas(this.atlas.canvas);
+    this.labelsPending = false; this.atlas = atlas; this.anchorKey = []; if (this.gl && this.ready && !this.lost) this.uploadLabels(); this.refresh();
   }
-  private uploadLabels() {
-    const started = performance.now(), gl = this.gl!;
-    const reuse = this.labelBuffers.length > 0 && this.atlasWidth === this.atlas!.canvas.width; this.atlasWidth = this.atlas!.canvas.width;
-    this.textureUnit(2); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false); if (reuse) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, this.atlas!.canvas); else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, this.atlas!.canvas);
-    this.textureFilter(gl.LINEAR);
-    for (let level = 0; level < this.atlas!.levels.length; level++) {
-      const data = this.atlas!.levels[level]!, vao = this.labelVaos[level] ?? gl.createVertexArray()!, b = this.labelBuffers[level] ?? gl.createBuffer()!; this.labelVaos[level] = vao; this.labelBuffers[level] = b; gl.bindVertexArray(vao); this.arrayData(b, data);
+  private uploadLabels(releaseCanvas = true) {
+    const started = nowMs(), gl = this.gl!, atlas = this.atlas!;
+    const size = atlas.size ?? atlas.canvas.width;
+    const reuse = this.labelBuffers.length > 0 && this.atlasWidth === size;
+    if (atlas.canvas.width > 0) {
+      this.atlasWidth = size;
+      this.textureUnit(2); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+      if (reuse) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, atlas.canvas);
+      else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, atlas.canvas);
+      this.textureFilter(gl.LINEAR);
+    }
+    for (let level = 0; level < atlas.levels.length; level++) {
+      const data = atlas.levels[level]!, vao = this.labelVaos[level] ?? gl.createVertexArray()!, b = this.labelBuffers[level] ?? gl.createBuffer()!; this.labelVaos[level] = vao; this.labelBuffers[level] = b; gl.bindVertexArray(vao); this.arrayData(b, data);
       for (let i = 0; i < 4; i++) this.floatAttribute(i, [4, 4, 3, 2][i]!, 52, [0, 16, 32, 44][i]!);
     }
-    gl.bindVertexArray(null); this.timings.labelUpload = performance.now() - started;
+    gl.bindVertexArray(null); this.timings.labelUpload = nowMs() - started;
+    if (releaseCanvas && atlas.canvas.width > 1) zeroCanvas(atlas.canvas);
   }
   refreshTheme = () => {
     if (this.disposed) return;
     const font = this.theme.font; this.theme = readTheme(this.container, this.settings);
     this.recolor(); this.choosePolicy(); this.updateSizingRange();
     if (this.gl && this.ready && !this.lost) { this.uploadPalette(); this.bytes(3, this.colorBytes); this.uploadDiscs(); }
-    if (font !== this.theme.font && this.ready) void this.prepareLabels(() => !this.disposed).catch(() => {});
+    if (font !== this.theme.font && this.ready) this.refreshLabels();
     if (this.lensAnchor >= 0) this.rebuildLens();
     this.refresh();
   };
@@ -1024,7 +1056,7 @@ export class DetailRenderer {
   private queueSizingLabels() {
     this.labelsRevision++; this.labelsPending = true; this.atlas = undefined;
     clearTimeout(this.sizingTimer);
-    this.sizingTimer = setTimeout(() => { this.sizingTimer = undefined; if (!this.disposed) void this.prepareLabels(() => !this.disposed).catch(() => {}); }, 160);
+    this.sizingTimer = setTimeout(() => { this.sizingTimer = undefined; if (!this.disposed) this.refreshLabels(); }, 160);
   }
   private baseNodeRadius() {
     const s = this.sizingSettings();
@@ -1062,9 +1094,14 @@ export class DetailRenderer {
     const rebuildCarrier = carrierChanged && this.sizingSettings().nodeSizing?.policy === 'predictable';
     if (rebuildCarrier) this.queueSizingLabels();
     this.uploadSizes(); this.recolor(); this.choosePolicy(); if (this.ready) { this.emphasize(true); this.replayViewHover(); }
+    if (this.gl && this.densityBuffer && !this.lost && (this.settings.visuals.edgeCompositing !== 'density' || this.settings.visuals.edgeMode !== 'all')) {
+      this.gl.deleteFramebuffer(this.densityBuffer); this.densityBuffer = null;
+      if (this.textures[6]) { this.gl.deleteTexture(this.textures[6]); delete this.textures[6]; }
+      this.densitySize = [0, 0]; this.densityReady = false;
+    }
     if (this.lensAnchor >= 0) this.rebuildLens();
     if (this.gl && this.ready && !this.lost) this.uploadView();
-    if (labels && !rebuildCarrier && this.ready) void this.prepareLabels(() => !this.disposed).catch(() => {});
+    if (labels && !rebuildCarrier && this.ready) this.refreshLabels();
     this.refresh();
   }
   /** Cached degree sizes at the current "Adapt to zoom" prominence step; drawing, picking and
@@ -1086,16 +1123,16 @@ export class DetailRenderer {
     // A buffer reset can implicitly wait for queued driver work. A WebGL2 fence
     // lets that work finish without synchronously blocking the main thread.
     const fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
-    if (!fence) throw new Error('GL_RESIZE_FENCE');
-    const deadline = performance.now() + this.settings.workerTimeoutMs;
+    if (!fence) fail('GL_RESIZE_FENCE');
+    const deadline = nowMs() + this.settings.workerTimeoutMs;
     try {
       gl.flush();
       for (;;) {
-        if (this.disposed || this.lost) throw new Error('Renderer superseded');
+        if (this.disposed || this.lost) fail(SUPERSEDED);
         const status = gl.clientWaitSync(fence, 0, 0);
         if (status === gl.ALREADY_SIGNALED || status === gl.CONDITION_SATISFIED) return;
-        if (status === gl.WAIT_FAILED) throw new Error('GL_RESIZE_WAIT');
-        if (performance.now() > deadline) throw new Error('GL_RESIZE_TIMEOUT');
+        if (status === gl.WAIT_FAILED) fail('GL_RESIZE_WAIT');
+        if (nowMs() > deadline) fail('GL_RESIZE_TIMEOUT');
         await new Promise<void>(resolve => setTimeout(resolve, this.settings.shaderPollMs));
       }
     } finally { gl.deleteSync(fence); }
@@ -1106,12 +1143,12 @@ export class DetailRenderer {
     if (!changed && this.canvas.width === Math.round(this.width * this.dpr) && this.canvas.height === Math.round(this.height * this.dpr)) return false;
     this.width = Math.max(1, this.container.clientWidth); this.height = Math.max(1, this.container.clientHeight); this.dpr = this.renderScale();
     if (this.card) this.card.size = undefined;
-    const started = performance.now(), width = Math.round(this.width * this.dpr), height = Math.round(this.height * this.dpr);
+    const started = nowMs(), width = Math.round(this.width * this.dpr), height = Math.round(this.height * this.dpr);
     // Even assigning the existing size resets the drawing buffer and can wait on
     // the GPU. A height-only panel change must not reset an unchanged width.
     if (!this.gl || this.ready || allowGpuResize) resizeDrawingBuffer(this.canvas, width, height);
     this.canvas.style.width = `${this.width}px`; this.canvas.style.height = `${this.height}px`;
-    this.timings.maxResize = Math.max(this.timings.maxResize || 0, performance.now() - started);
+    this.timings.maxResize = Math.max(this.timings.maxResize || 0, nowMs() - started);
     this.fit = Math.min(this.width / (this.cameraFrame.width * 1.1), this.height / (this.cameraFrame.height * 1.1)); this.measurePanels(); this.refresh(); return changed;
   }
   private get scale() { return this.fit / this.camera.ratio; }
@@ -1120,15 +1157,15 @@ export class DetailRenderer {
   private layoutRatio(grid = this.grid) { return Math.max(1, grid.width * this.fit / this.width, grid.height * this.fit / this.height); }
   private clampRatio(ratio: number) { return Math.max(Math.min(this.settings.cameraMinRatio, this.handoffRatio ?? Infinity), Math.min(Math.max(this.settings.cameraMaxRatio * this.layoutRatio(), this.handoffRatio ?? 0), ratio)); }
   setCamera(x: number, y: number, ratio: number) {
-    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(ratio)) throw new Error('CAMERA_NONFINITE');
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(ratio)) fail('CAMERA_NONFINITE');
     this.flight = undefined; this.camera.x = x; this.camera.y = y; this.camera.ratio = this.clampRatio(ratio); this.refresh();
   }
   private panBy(dx: number, dy: number) { this.followLayout = false; this.setCamera(this.camera.x - dx / this.scale / this.cameraFrame.width, this.camera.y - dy / this.scale / this.cameraFrame.height, this.camera.ratio); }
   /** Eased camera transition; honors reduced motion and the configured duration. */
   flyTo(x: number, y: number, ratio: number, ms = this.settings.visuals.cameraAnimationMs) {
-    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(ratio)) throw new Error('CAMERA_NONFINITE');
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(ratio)) fail('CAMERA_NONFINITE');
     if (ms <= 0 || this.still()) { this.setCamera(x, y, ratio); return; }
-    this.flight = { from: { ...this.camera }, to: { x, y, ratio: this.clampRatio(ratio) }, start: performance.now(), ms }; this.refresh();
+    this.flight = { from: { ...this.camera }, to: { x, y, ratio: this.clampRatio(ratio) }, start: nowMs(), ms }; this.refresh();
   }
   /** Frame a world-space box (nodes, a group or everything) with margin, inside the view less a
    * right and bottom inset (the docked card or bottom sheet). */
@@ -1183,10 +1220,10 @@ export class DetailRenderer {
   toggleLens() { this.setLens(this.lensWanted >= 0 ? -1 : this.selected >= 0 ? this.selected : this.hovered); }
   setLens(node: number) {
     if (this.disposed) return;
-    if (!Number.isInteger(node) || node < -1 || node >= this.visible.length) throw new Error('LENS_NODE_INDEX');
+    if (!Number.isInteger(node) || node < -1 || node >= this.visible.length) fail('LENS_NODE_INDEX');
     if (!this.visible[node]) node = -1;
     if (node === this.lensWanted) return;
-    const now = performance.now();
+    const now = nowMs();
     if (this.lensMotion) this.lensBlend = lensAmount(this.lensMotion.from, this.lensMotion.to, now - this.lensMotion.start, 220, this.still());
     this.lensWanted = node;
     // A different target first returns the old ring, then opens the new one. Rapid toggles
@@ -1380,6 +1417,7 @@ export class DetailRenderer {
         let e = this.edges.edges[j]!, b = this.lineTarget(e, through); if (b < 0) { e--; b = this.lineTarget(e, through); } const a = p.source[e]!, owner = this.lineOwner(e), retained = !!(this.lineRanks[e]! & 0x2000000), tier = this.edgeTier[e] === PATH_EDGE || (owner < 0 ? shownEdgeTier(this.edgeTier[e]!, this.tierMask) : this.carrierTier(owner));
         if (!this.carrierGeometry.enabled[e] || !this.edgeDrawn(e) || retained && (!v.carrierOpacity || !this.carrierLineShown(e, ink)) || mode === 'focus' && !tier && !this.carrierPinned(e)) continue;
         const ax = this.renderCoordinate(a, 0), ay = this.renderCoordinate(a, 1), bx = this.renderCoordinate(b, 0), by = this.renderCoordinate(b, 1);
+        if (w.x < (ax < bx ? ax : bx) - distance || w.x > (ax > bx ? ax : bx) + distance || w.y < (ay < by ? ay : by) - distance || w.y > (ay > by ? ay : by) + distance) continue;
         if (!retained && !(owner < 0 ? e === this.hoveredEdge : owner === this.selected || owner === this.hoverFx.n || owner === hoveredOwner) && !(tier && focus)) {
           // Same packed rank and whole-relationship threshold as edgeVertex; hovered/focus/path lines stay admitted.
           if (!lineAdmitted(this.inkRank(this.lineRanks[e]!), ink!, Math.hypot(bx - ax, by - ay) * this.scale, Math.min(reach!, 1e9))) continue;
@@ -1437,7 +1475,7 @@ export class DetailRenderer {
       if (edges) this.tierTotals[0] = this.near.filter(n => !notes[n]).length;
       this.directs = this.near.filter(n => n !== this.focusNode && s[n * 4 + 1] === 255 && !notes[n]); this.updateLegend();
     }
-    this.focusFrom = this.focusLevel; this.focusTarget = this.near.length ? 1 : 0; this.focusAt = performance.now();
+    this.focusFrom = this.focusLevel; this.focusTarget = this.near.length ? 1 : 0; this.focusAt = nowMs();
     if (immediate || this.still()) this.focusLevel = this.focusTarget;
   }
   private noteCaption(n: number) { return this.path(n).split('/').pop()!.replace(/\.md$/, '') + (n === this.focusNode ? (this.tierPartial & 1 ? ' (neighbours of neighbours truncated)' : '') + (this.tierPartial & 2 ? ' (same group truncated)' : '') : ''); }
@@ -1472,7 +1510,7 @@ export class DetailRenderer {
       },
       group: n => { const key = this.view.groupCodes?.[n] ?? -1; return { key, label: this.groupName(key) }; },
       color: n => { const c = this.colorBytes, k = n * 4; return `rgb(${c[k]},${c[k + 1]},${c[k + 2]})`; },
-      groups: n => { const names = new Map<number, string>(), name = (m: number) => names.get(m) ?? names.set(m, this.name(m)).get(m)!; return connectionGroups(n, this.edges, p, on, this.baseVisible, byInterest(this.interestOf(n), (a, b) => name(a).localeCompare(name(b)))); },
+      groups: n => { const names = new Map<number, string>(), name = (m: number) => names.get(m) ?? names.set(m, this.name(m)).get(m)!; return connectionGroups(n, this.edges, p, on, this.baseVisible, byInterest(this.interestOf(n), (a, b) => nameCollator.compare(name(a), name(b)))); },
       isolated: () => !!this.isolation,
       frontier: n => this.frontier.get(n) ?? 0,
       canTravel: () => !this.layoutActive && !this.view.loading,
@@ -1569,7 +1607,10 @@ export class DetailRenderer {
     this.applyView(this.isolationMask(this.baseVisible, this.view), this.view);
     if (this.isolation && !this.filterVisible[this.selected]) this.selectNote(node, true);
     this.showIsolation();
-    if (this.isolation && (!previous || fit)) this.frameNodes(Array.from(this.filterVisible.keys()).filter(n => !!this.filterVisible[n]));
+    if (this.isolation && (!previous || fit)) {
+      const kept: number[] = []; for (let i = 0; i < this.filterVisible.length; i++) if (this.filterVisible[i]) kept.push(i);
+      this.frameNodes(kept);
+    }
     else this.frameSelection();
   }
   private expandNeighbourhood(n: number) {
@@ -1715,10 +1756,10 @@ export class DetailRenderer {
   private paint() {
     // DPR can change without a CSS-size observer notification; reconcile on the next paint.
     if (this.dpr !== this.renderScale()) this.resize();
-    const drawStart = performance.now(), more = this.animate(drawStart);
+    const drawStart = nowMs(), more = this.animate(drawStart);
     const gl = this.gl, p = this.theme.palette, zoom = this.camera.ratio / this.homeRatio, v = this.settings.visuals;
     this.adaptSizes(zoom); this.layoutLens();
-    if (!gl) { this.drawCanvas(); this.placeOverlay(); devicePerformance.frame(performance.now() - drawStart); if (more) this.refresh(); return; }
+    if (!gl) { this.drawCanvas(); this.placeOverlay(); devicePerformance.frame(nowMs() - drawStart); if (more) this.refresh(); return; }
     gl.viewport(0, 0, this.canvas.width, this.canvas.height); gl.clearColor(p[8]! / 255, p[9]! / 255, p[10]! / 255, 1); gl.clear(gl.COLOR_BUFFER_BIT);
     const lod = this.lodLevel(), policy = this.policy, fade = labelFade(this.settings.nodeSize, this.settings.labelRenderedSizeThreshold, this.camera.ratio, LABEL_RATIOS, v.labelFade && v.namePriority !== 'all', lod);
     const notes = this.carrierLevel(zoom), edgeWidth = this.edgeWidth(zoom), alpha = edgeAlpha(v, v.zoomAdapt ? 0 : this.visibleEdges, v.zoomAdapt ? 1 : zoom, policy.dark);
@@ -1737,16 +1778,16 @@ export class DetailRenderer {
     if (this.selected >= 0) passes.push([1, 1, 0, 2]);
     if (this.discData[1]!.length) passes.push([3, 3, 1]);
     if (!this.view.loading && !this.layoutActive && v.labelStyle === 'ranked' && v.namePriority !== 'selection' && this.atlas && fade.alpha > .004) passes.push([2, -1, 0]);
-    const f = (location: WebGLUniformLocation | null, value: number) => gl.uniform1f(location, value), integer = (location: WebGLUniformLocation | null, value: number) => gl.uniform1i(location, value);
+    const intVals = [5, this.lensAnchor, 0, 1, 2, 3, 4, this.positionWidth, this.hoverFx.n, this.selected, this.focusNode, this.hoveredEdge, this.lineOwner(this.hoveredEdge), this.tierMask, policy.segments, 1];
+    const floatVals = [this.lensBlend, this.scale, nodeSize, this.dpr, edgeWidth, focus, this.emphasisDim(), this.emphasisBudget(), edgePass ? notes.alpha : 0, notes.visibility, v.carrierSize, v.tierMinSize, v.tierRings ? (this.directs.length > DIRECT_LABELS ? .5 : 1) : 0, v.focusEdges ? focusAlpha(this.directs.length) : 0, policy.curves ? v.curvature : 0, alpha, v.edgeDirection ? 1 : 0, v.edgeColorMix, ink, Math.min(reach, 1e9), v.edgeMode === 'focus' ? 1 : 0, fade.alpha, fade.cut, v.labelPlates ? .92 : 0, 0, 0, 0];
     for (const [i, vaoIndex, hub, layer = 1] of passes) {
       const program = this.programs[i]!, u = program.uniforms;
-      gl.useProgram(program.handle); integer(u.lensPositions!, 5); f(u.lensBlend!, this.lensBlend); integer(u.lensAnchor!, this.lensAnchor); integer(u.positions!, 0); integer(u.palette!, 1); integer(u.atlas!, 2); integer(u.nodeColors!, 3); integer(u.nodeState!, 4); integer(u.positionWidth!, this.positionWidth);
-      gl.uniform2f(u.center!, this.centerX, this.centerY); gl.uniform2f(u.viewport!, this.width, this.height); f(u.scale!, this.scale); f(u.nodeSize!, nodeSize); f(u.pixelRatio!, this.dpr); f(u.edgeSize!, edgeWidth); integer(u.hovered!, this.hoverFx.n); gl.uniform2f(u.pulse!, this.fx[0]!, this.fx[1]!); integer(u.selected!, this.selected); integer(u.focusNode!, this.focusNode); integer(u.edgeHovered!, this.hoveredEdge); integer(u.edgeNote!, this.lineOwner(this.hoveredEdge));
-      f(u.focus!, focus); f(u.dim!, this.emphasisDim()); f(u.emphasis!, this.emphasisBudget()); f(u.glow!, layer ? policy.glow : 0);
-      f(u.carrierAlpha!, edgePass ? notes.alpha : 0); f(u.carrierFold!, notes.visibility); f(u.carrierSize!, v.carrierSize); integer(u.layer!, layer);
-      integer(u.tierMask!, this.tierMask); f(u.minSize!, v.tierMinSize); f(u.rings!, v.tierRings ? (this.directs.length > DIRECT_LABELS ? .5 : 1) : 0); f(u.strong!, v.focusEdges ? focusAlpha(this.directs.length) : 0);
-      integer(u.segments!, policy.segments); f(u.curvature!, policy.curves ? v.curvature : 0); f(u.edgeAlpha!, alpha); f(u.direction!, v.edgeDirection ? 1 : 0); f(u.colorMix!, v.edgeColorMix); f(u.inkShare!, ink); f(u.fadeLength!, Math.min(reach, 1e9)); f(u.focusOnly!, v.edgeMode === 'focus' ? 1 : 0);
-      f(u.labelAlpha!, fade.alpha); f(u.labelCut!, fade.cut); gl.uniform3f(u.outline!, p[8]! / 255, p[9]! / 255, p[10]! / 255); f(u.plates!, v.labelPlates ? .92 : 0); f(u.discAlpha!, hub ? 1 : haloAlpha); f(u.hub!, hub);
+      gl.useProgram(program.handle);
+      intVals[15] = layer; floatVals[24] = layer ? policy.glow : 0; floatVals[25] = hub ? 1 : haloAlpha; floatVals[26] = hub;
+      for (let k = 0; k < 16; k++) gl.uniform1i(u[UNIFORMS[k]!]!, intVals[k]!);
+      for (let k = 0; k < 27; k++) gl.uniform1f(u[UNIFORMS[k + 16]!]!, floatVals[k]!);
+      gl.uniform2f(u.center!, this.centerX, this.centerY); gl.uniform2f(u.viewport!, this.width, this.height); gl.uniform2f(u.pulse!, this.fx[0]!, this.fx[1]!);
+      gl.uniform3f(u.outline!, p[8]! / 255, p[9]! / 255, p[10]! / 255);
       gl.bindVertexArray(vaoIndex < 0 ? this.labelVaos[lod]! : this.vaos[vaoIndex]!);
       if (i === 0) {
         if (density) {
@@ -1768,7 +1809,7 @@ export class DetailRenderer {
       else if (i === 2) gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, this.atlas!.levels[lod]!.length / 13);
       else gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, this.discData[hub]!.length / 8);
     }
-    gl.bindVertexArray(null); this.placeOverlay(); const cost = performance.now() - drawStart; this.timings.maxDraw = Math.max(this.timings.maxDraw || 0, cost); devicePerformance.frame(cost);
+    gl.bindVertexArray(null); this.placeOverlay(); const cost = nowMs() - drawStart; this.timings.maxDraw = Math.max(this.timings.maxDraw || 0, cost); devicePerformance.frame(cost);
     if (more) this.refresh();
   }
   /** Current label level with hysteresis; idempotent for an unchanged camera ratio. */
@@ -1796,6 +1837,7 @@ export class DetailRenderer {
     const lod = this.lodLevel(), s = this.settings, tier = v.labelTierScale, hover = this.hoverLabel, ink = this.carrierCount ? this.edgeQuiet(2 * Math.max(.5, this.edgeWidth()))[0] : 1;
     let taken: number[][] = [];
     if (v.labelStyle === 'anchored' || v.namePriority === 'selection' && (ego !== this.selected || focus <= .5)) {
+      if (this.rankedKey.length) this.rankedKey = [];
       hover.hidden = true;
       for (const el of [...this.tierLabels, ...this.tierLeaders]) el.hidden = true;
       taken = this.placeAnchored(node, focus, radius, under);
@@ -1864,10 +1906,10 @@ export class DetailRenderer {
     this.placePath(radius, focus);
     this.crumbTrail.update(v.breadcrumb, this.card.history, this.selected, this.width);
     this.miniMap.update({ on: v.minimap && this.width >= MINIMAP_MIN_CANVAS, positions: this.display, visible: this.visible, layoutFrame: this.grid, cx: this.camera.x, cy: this.camera.y, worldW: this.width / this.scale, worldH: this.height / this.scale, focus: this.visible[this.focusNode] ? this.focusNode : -1, directs: this.directs, ink: this.theme.text, accent: this.theme.accent });
-    // Greedy vertical nudge keeps coincident hub labels legible (hubs are bounded).
-    const placed: [number, number, number][] = [];
+    // Greedy vertical nudge keeps coincident hub labels legible (hubs are bounded). Read sizes before DOM writes.
+    const placed: [number, number, number][] = [], hubDims = this.hubLabels.map(el => [el.offsetWidth / 2 || 40, el.offsetHeight || 18] as const);
     this.hubLabels.forEach((el, i) => {
-      const h = this.hubs[i]!, x = (h.x - this.centerX) * this.scale + this.width / 2, half = el.offsetWidth / 2 || 40, line = el.offsetHeight || 18;
+      const h = this.hubs[i]!, x = (h.x - this.centerX) * this.scale + this.width / 2, [half, line] = hubDims[i]!;
       let y = (h.y - this.centerY) * this.scale + this.height / 2 + h.radius + 4;
       for (let k = 0; k < placed.length; k++) { const [px, py, ph] = placed[k]!; if (Math.abs(px - x) < half + ph && Math.abs(py - y) < line) { y = py + line + 2; k = -1; } }
       // Placed labels, "+N more" and the hover label above keep their place: a hub label never lands on them.
@@ -1958,7 +2000,7 @@ export class DetailRenderer {
     if (n < 0 || n !== this.focusNode || !v.focusRipple || !v.hoverHighlight || !this.directs.length || this.still()) return;
     let reach = 0; const fx = this.renderCoordinate(n, 0), fy = this.renderCoordinate(n, 1);
     for (const d of this.directs) reach = Math.max(reach, Math.hypot(this.renderCoordinate(d, 0) - fx, this.renderCoordinate(d, 1) - fy));
-    this.ripple = { start: performance.now(), reach };
+    this.ripple = { start: nowMs(), reach };
   }
   /** Per frame: O(direct connections) pip projection, legend visibility and the ripple ring. */
   private placeHighlights(focus: number) {
@@ -1980,7 +2022,7 @@ export class DetailRenderer {
     const r = this.ripple, ego = this.focusNode;
     this.rippleEl.hidden = !r || ego < 0;
     if (r && ego >= 0) {
-      const t = Math.min(1, (performance.now() - r.start) / RIPPLE_MS), e = 1 - (1 - t) ** 3, p = this.screenPoint(ego), from = this.drawnRadius(ego, true, focus);
+      const t = Math.min(1, (nowMs() - r.start) / RIPPLE_MS), e = 1 - (1 - t) ** 3, p = this.screenPoint(ego), from = this.drawnRadius(ego, true, focus);
       const size = from + (Math.min(Math.hypot(this.width, this.height) / 2, r.reach * this.scale) - from) * e;
       Object.assign(this.rippleEl.style, { width: `${2 * size}px`, height: `${2 * size}px`, transform: `translate(${Math.round(p.x - size)}px, ${Math.round(p.y - size)}px)`, opacity: String(.9 * (1 - t)) });
     }
@@ -2252,7 +2294,7 @@ export class DetailRenderer {
       zoomAt: (factor, x, y) => {
         // Zooming out clamps a little past the whole graph (and Fit all); it never switches views.
         this.followLayout = false; this.flight = undefined; const before = this.scale, step = zoomStep(this.camera.ratio, factor, this.clampRatio(0), Math.max(this.handoffRatio ?? 0, this.clampRatio(Math.max(this.homeRatio, this.layoutRatio()) * ZOOM_OUT_LIMIT)));
-        this.camera.ratio = step.ratio; if (step.clamped) this.limitChip.hit(performance.now());
+        this.camera.ratio = step.ratio; if (step.clamped) this.limitChip.hit(nowMs());
         this.camera.x += (x / before - x / this.scale) / this.cameraFrame.width; this.camera.y += (y / before - y / this.scale) / this.cameraFrame.height; this.refresh();
       },
       setLens: n => this.setLens(n),
@@ -2285,8 +2327,10 @@ export class DetailRenderer {
     if (this.disposed) return; this.disposed = true; clearTimeout(this.canvasEdgeTimer); this.canvasEdgeTimer = this.canvasIndex = this.canvasEdgeIndex = undefined; this.finishPaint(); this.labelsRevision++; clearTimeout(this.restoreTimer); this.restoreTimer = undefined; cancelAnimationFrame(this.frameId); clearTimeout(this.frameTimer); this.frameTimer = undefined; this.observer.disconnect(); this.panelObserver?.disconnect(); this.media.removeEventListener('change', this.refreshTheme); this.motionMedia.removeEventListener('change', this.motionChanged);
     this.input.detach(this.container); this.limitChip.stop(); disposeSearch(this.canvas); this.miniMap.dispose();
     this.canvas.removeEventListener('webglcontextlost', this.contextLost); this.canvas.removeEventListener('webglcontextrestored', this.contextRestored);
-    const gl = this.gl; if (gl && !this.lost) { gl.deleteFramebuffer(this.densityBuffer); for (const p of this.programs) gl.deleteProgram(p.handle); for (const b of [...this.buffers, ...this.labelBuffers, ...this.discBuffers]) if (b) gl.deleteBuffer(b); for (const v of [...this.vaos, ...this.labelVaos]) gl.deleteVertexArray(v); for (const t of this.textures) gl.deleteTexture(t); }
+    const gl = this.gl; if (gl && !this.lost) { gl.deleteFramebuffer(this.densityBuffer); for (const p of this.programs) gl.deleteProgram(p.handle); for (const b of [...this.buffers, ...this.labelBuffers, ...this.discBuffers]) if (b) gl.deleteBuffer(b); for (const v of [...this.vaos, ...this.labelVaos]) gl.deleteVertexArray(v); for (const t of this.textures) if (t) gl.deleteTexture(t); }
     gl?.getExtension('WEBGL_lose_context')?.loseContext();
+    zeroCanvas(this.atlas?.canvas); zeroCanvas(this.measure?.canvas); zeroCanvas(this.canvas);
+    this.atlas = undefined; this.coordScratch = undefined; this.anchorKey = []; this.rankedKey = []; this.anchorPrevious.clear();
     this.container.title = ''; this.canvas.remove(); this.overlay.remove();
   }
 }

@@ -27,7 +27,7 @@ export function lensConnections(focus: number, p: RenderProjection, inc: { offse
  * diagonal of a node + its label footprint, so chords and radial gaps both clear it.
  * Linear geometry pass over the already sorted connections; no degree cap/truncation. */
 export function lensLayout(connections: readonly LensConnection[], spacing = 100, minimumRadius = 80): Map<number, LensPoint> {
-  if (!(spacing > 0 && Number.isFinite(spacing) && minimumRadius >= 0 && Number.isFinite(minimumRadius))) throw new Error('LENS_NONFINITE_SIZE');
+  if (!(spacing > 0 && Number.isFinite(spacing) && minimumRadius >= 0 && Number.isFinite(minimumRadius))) throw Error('LENS_NONFINITE_SIZE');
   const points = new Map<number, LensPoint>(); let at = 0, radius = Math.max(minimumRadius, spacing);
   while (at < connections.length) {
     const capacity = Math.max(1, Math.floor(Math.PI / Math.asin(Math.min(1, spacing / (2 * radius)))));

@@ -88,6 +88,9 @@ test('tree growth disables the kernel without partial publication or step alloca
   const forces = new Float32Array(n * 2).fill(17);
   expect(kernel.repulse(tree, p, forces, 2, 1.2, 0)).toBe(false);
   expect(kernel.active).toBe(false); expect(forces.every(v => v === 17)).toBe(true);
+  // Failing releases WASM exports and linear-memory views so detached instances can be collected.
+  const internal = kernel as unknown as { ex?: unknown; views: Record<string, unknown> };
+  expect(internal.ex).toBeUndefined(); expect(Object.keys(internal.views)).toEqual([]);
   expect(pair({ count: n, source: edges, target: edges, initial: p, seed: 7 }, { ...options(true), maxTreeDepth: 52 }).kernelBackend).toBe('js');
 });
 test('copies only live cell prefixes, full owner/positions and only refreshed Morton orders', () => {

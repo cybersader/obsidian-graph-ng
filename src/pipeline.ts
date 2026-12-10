@@ -49,17 +49,18 @@ export class WorkerPipeline {
   private pending: Pending[] = [];
   private active?: Pending;
   private closed = false;
-  private restarts = 0;
+  #restarts = 0;
   /** Resolve when drawn (or discarded); false retires the display for this request. */
   onPositions?: (event: { revision: number; positions: Float32Array; iteration: number; total: number }) => void | false | Promise<void>;
   onProgress?: (iteration: number, total: number) => void;
   onGroups?: (event: GroupEvent) => void;
   onEngine?: (status: EngineStatus, total: number) => void;
-  constructor(private worker: Transport, private timeoutMs: () => number, private cleanup = () => {}, private recovery?: Recovery) { this.attach(); }
-  private attach() {
-    const worker = this.worker;
+  #worker: Transport; #timeoutMs: () => number; #cleanup: () => void; #recovery?: Recovery;
+  constructor(worker: Transport, timeoutMs: () => number, cleanup = () => {}, recovery?: Recovery) { this.#worker = worker; this.#timeoutMs = timeoutMs; this.#cleanup = cleanup; this.#recovery = recovery; this.#attach(); }
+  #attach() {
+    const worker = this.#worker;
     worker.onmessage = event => {
-      if (worker !== this.worker || this.closed) return;
+      if (worker !== this.#worker || this.closed) return;
       const m = event.data, p = this.active;
       if (!p || m.revision !== p.revision) return;
       if (m.kind === 'engine') { this.onEngine?.(m.engineStatus, m.total); return; }
@@ -76,14 +77,14 @@ export class WorkerPipeline {
       if (m.kind === 'started') {
         clearTimeout(p.timer);
         // Only processing consumes the per-request budget; queued RPCs have no timer.
-        p.timer = setTimeout(() => this.fail(new Error('Graph worker processing timed out')), this.timeoutMs());
+        p.timer = setTimeout(() => this.fail(new Error('Graph worker processing timed out')), this.#timeoutMs());
         if (p.stop) this.stopLayout(p.revision); return;
       }
       clearTimeout(p.timer); this.active = undefined;
       if (m.error) p.reject(new Error(m.error)); else p.resolve(m.result);
       this.dispatch();
     };
-    worker.onerror = e => { if (worker === this.worker && !this.closed) this.fail(new Error(e.message)); };
+    worker.onerror = e => { if (worker === this.#worker && !this.closed) this.fail(new Error(e.message)); };
   }
   request<T>(revision: number, request: PipelineRequest, dispatched?: () => void): Promise<T> {
     this.cancelEvaluation(request.kind);
@@ -94,7 +95,7 @@ export class WorkerPipeline {
   previewWanted(revision: number, wanted: boolean, owner?: PreviewDemand) {
     for (const p of [this.active, ...this.pending]) if (p?.revision === revision && 'preview' in p.request && p.request.preview && (owner ? owner === p.request.preview : p.request.kind === 'layout' || !wanted)) {
       p.request.preview.wanted = wanted;
-      if (p === this.active) this.worker.postMessage({ kind: 'preview-wanted', id: p.id, wanted }, []);
+      if (p === this.active) this.#worker.postMessage({ kind: 'preview-wanted', id: p.id, wanted }, []);
     }
   }
   /** Retain Stop on the owning queued request; acknowledge before replaying it. */
@@ -102,13 +103,13 @@ export class WorkerPipeline {
     const p = [this.active, ...this.pending].find(p => p?.revision === revision && (p.request.kind === 'layout' || p.request.kind === 'recompute'));
     if (!p) return;
     p.stop = true;
-    if (p === this.active) try { this.worker.postMessage({ kind: 'stop-layout', id: p.id }, []); }
+    if (p === this.active) try { this.#worker.postMessage({ kind: 'stop-layout', id: p.id }, []); }
     catch (error) { this.fail(error instanceof Error ? error : new Error(String(error))); }
   }
   /** Bypass the serialized RPC queue only to stop cooperative expression work. */
   cancelEvaluation(kind: PipelineRequest['kind']) {
     if (this.active?.request.kind === kind && evaluation(this.active.request)) {
-      try { this.worker.postMessage({ kind: 'cancel-evaluation', id: this.active.id }, []); }
+      try { this.#worker.postMessage({ kind: 'cancel-evaluation', id: this.active.id }, []); }
       catch (error) { this.fail(error instanceof Error ? error : new Error(String(error))); }
     }
   }
@@ -116,26 +117,26 @@ export class WorkerPipeline {
     if (this.closed || this.active || !this.pending.length) return;
     const p = this.active = this.pending.shift()!;
     // A separate startup/dispatch watchdog covers a worker that never acknowledges.
-    p.timer = setTimeout(() => this.fail(new Error('Graph worker did not start processing')), this.timeoutMs());
-    try { this.worker.postMessage({ id: p.id, revision: p.revision, ...p.request, ...(evaluation(p.request) ? { budgetMs: p.request.budgetMs ?? this.timeoutMs() * .9 } : {}) }, transferables(p.request)); p.dispatched?.(); }
+    p.timer = setTimeout(() => this.fail(new Error('Graph worker did not start processing')), this.#timeoutMs());
+    try { this.#worker.postMessage({ id: p.id, revision: p.revision, ...p.request, ...(evaluation(p.request) ? { budgetMs: p.request.budgetMs ?? this.#timeoutMs() * .9 } : {}) }, transferables(p.request)); p.dispatched?.(); }
     catch (error) { this.fail(error instanceof Error ? error : new Error(String(error))); }
   }
-  private rejectAll(error: Error) {
+  #rejectAll(error: Error) {
     if (this.active) { clearTimeout(this.active.timer); this.active.reject(error); this.active = undefined; }
     for (const p of this.pending) p.reject(error); this.pending = [];
   }
   private fail(error: Error) {
-    this.worker.terminate(); this.rejectAll(error);
+    this.#worker.terminate(); this.#rejectAll(error);
     this.onGroups = undefined; this.onProgress = undefined; this.onPositions = undefined; this.onEngine = undefined;
-    if (this.recovery && this.restarts < this.recovery.maxRestarts()) {
-      this.restarts++;
-      try { this.worker = this.recovery.restart(); this.attach(); this.recovery.onRestart?.(); return; }
+    if (this.#recovery && this.#restarts < this.#recovery.maxRestarts()) {
+      this.#restarts++;
+      try { this.#worker = this.#recovery.restart(); this.#attach(); this.#recovery.onRestart?.(); return; }
       catch { /* Exhaust this failure rather than retry-looping a broken factory. */ }
     }
-    this.closed = true; this.cleanup();
+    this.closed = true; this.#cleanup();
   }
-  recycle(buffer: ArrayBuffer) { if (!this.closed && buffer.byteLength) this.worker.postMessage({ kind: 'recycle', buffer }, [buffer]); }
+  recycle(buffer: ArrayBuffer) { if (!this.closed && buffer.byteLength) this.#worker.postMessage({ kind: 'recycle', buffer }, [buffer]); }
   dispose(error = new Error('Graph worker closed')) {
-    if (this.closed) return; this.closed = true; this.worker.terminate(); this.cleanup(); this.rejectAll(error);
+    if (this.closed) return; this.closed = true; this.#worker.terminate(); this.#cleanup(); this.#rejectAll(error);
   }
 }

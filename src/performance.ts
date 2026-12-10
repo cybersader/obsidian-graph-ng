@@ -11,16 +11,16 @@ export class PerformanceState {
   longTasks = 0;
   longTaskMs = 0;
   private samples = 0;
-  private quick = 0;
+  #quick = 0;
   constructor(cores?: number, memory?: number) { this.tier = deviceTier(cores, memory); }
   fast(mode: PerformanceMode) { return mode === 'fast' || mode === 'auto' && this.tier === 'low'; }
   frame(ms: number) {
     if (!Number.isFinite(ms) || ms < 0) return;
     this.frameMs += (ms - this.frameMs) / Math.min(++this.samples, 16);
     // Hysteresis: sustained measured cost can contradict either initial guess.
-    if (this.samples >= 8 && this.frameMs > 24) { this.tier = 'low'; this.quick = 0; }
-    else if (this.frameMs < 8 && ++this.quick >= 120) { this.tier = 'standard'; this.quick = 0; }
-    else if (this.frameMs >= 8) this.quick = 0;
+    if (this.samples >= 8 && this.frameMs > 24) { this.tier = 'low'; this.#quick = 0; }
+    else if (this.frameMs < 8 && ++this.#quick >= 120) { this.tier = 'standard'; this.#quick = 0; }
+    else if (this.frameMs >= 8) this.#quick = 0;
   }
   task(ms: number) { this.longTasks++; this.longTaskMs += ms; if (this.longTasks >= 3 && this.longTaskMs > 200) this.tier = 'low'; }
   /** Same admission thresholds as the offer; return the evidence used, not an inferred layout cause. */

@@ -1,3 +1,4 @@
+import { fail } from "./core/declaration";
 import { LAYOUT_ENGINES, type LayoutEnginePreference } from './layout-engine-policy';
 import { VIEW_STATES, STATE_HELP, type ViewState } from './view-state';
 import { setIcon } from 'obsidian';
@@ -387,7 +388,7 @@ export class ExplorePanel {
     };
     let pending: ReturnType<typeof setTimeout> | undefined;
     input.oninput = () => { if (pending) { clearTimeout(pending); this.expressionTimers.delete(pending); } const before = new Set(this.expressionTimers); sync(); pending = [...this.expressionTimers].find(t => !before.has(t)); };
-    apply.onclick = () => { try { const ast = checked(input.value, context); const source = editAsExpression(context === 'filter' ? { kind: 'expr', expr: input.value } : { from: 'expr', expr: input.value }); if (!source.text) throw new Error(source.reason); submit(source.text); } catch (e) { feedback.textContent = String(e); } };
+    apply.onclick = () => { try { const ast = checked(input.value, context); const source = editAsExpression(context === 'filter' ? { kind: 'expr', expr: input.value } : { from: 'expr', expr: input.value }); if (!source.text) fail(source.reason); submit(source.text); } catch (e) { feedback.textContent = String(e); } };
     details.ontoggle = () => { if (details.open && context === 'group' && !input.value && this.view.group) { input.value = editAsExpression(this.view.group).text ?? ''; if (input.value) sync(); } };
     if (input.value) sync(); else apply.disabled = true;
   }
@@ -469,8 +470,8 @@ export class ExplorePanel {
         if (property.value === 'folder') p = folderPredicate(folder.value);
         else if (op.value === 'exists') p = { kind: 'exists', key };
         else if (op.value === 'in') p = { kind: 'in', key, values: [...values.selectedOptions].map(o => parseRaw(o.value)) };
-        else { if (!values.value) throw new Error('Choose a value'); p = { kind: 'eq', key, value: parseRaw(values.value) }; }
-        validatePredicate(p); if (p.kind === 'in' && !p.values.length) throw new Error('Choose at least one value');
+        else { if (!values.value) fail('Choose a value'); p = { kind: 'eq', key, value: parseRaw(values.value) }; }
+        validatePredicate(p); if (p.kind === 'in' && !p.values.length) fail('Choose at least one value');
         error.textContent = ''; submit(p);
       } catch (e) { error.textContent = e instanceof Error ? e.message : String(e); }
     };
@@ -569,7 +570,7 @@ export class ExplorePanel {
     panelHelp(host, 'Rule order', 'The first matching rule sets the color. Changing colors does not move notes.');
     let name: HTMLInputElement, color: HTMLInputElement;
     this.predicateForm(host, r, 'Add rule', p => {
-      const label = name.value.trim(); if (!label) throw new Error('Name the rule'); if (d.colors.some(c => c.name === label)) throw new Error('Rule names must be unique');
+      const label = name.value.trim(); if (!label) fail('Name the rule'); if (d.colors.some(c => c.name === label)) fail('Rule names must be unique');
       void this.host.setColors([...d.colors, { name: label, color: color.value, predicate: p }]);
     }, form => {
       name = form.createEl('input', { attr: { type: 'text', placeholder: 'Rule name', 'aria-label': 'Rule name' } });
@@ -845,10 +846,12 @@ export class ExplorePanel {
       ['tierLegend', 'Connection counts (show a legend for each tier)'],
     ] as const) this.flag(find, key, label);
     const more = this.appearanceSection(find, 'More selection settings');
-    this.flag(more, 'focusRipple', 'Selection ripple');
-    this.flag(more, 'bridgesFirst', 'Bridges first: rank connections to other groups higher');
-    this.flag(navigation, 'breadcrumb', 'Visited notes (show a trail along the top)');
-    this.flag(navigation, 'minimap', 'Minimap (hidden under 500 px wide)');
+    for (const [hostEl, key, label] of [
+      [more, 'focusRipple', 'Selection ripple'],
+      [more, 'bridgesFirst', 'Bridges first: rank connections to other groups higher'],
+      [navigation, 'breadcrumb', 'Visited notes (show a trail along the top)'],
+      [navigation, 'minimap', 'Minimap (hidden under 500 px wide)'],
+    ] as const) this.flag(hostEl, key, label);
     choice(labels, 'labelStyle', 'Label style', 'Names show the most connected notes that fit without overlapping. Zoom in for more. Anchored names stay one size; Ranked names grow with connection count.', [['anchored', 'Anchored'], ['ranked', 'Ranked']], true);
     choice(labels, 'namePriority', 'Name which notes', 'Selection always names direct connections before unrelated hubs. All that fit uses the existing bounded candidate pool, not every note at once.', [['connected', 'Most connected (default)'], ['selection', 'Selection and its connections'], ['all', 'All that fit']], true);
     if ((v.labelStyle ?? 'anchored') === 'ranked') {
@@ -919,7 +922,7 @@ export class ExplorePanel {
   private async saveViewDraft(expected: SavedView | null) {
     const draft = this.viewDraft; if (!draft || this.viewBusy) return;
     try {
-      if (draft.configuration !== this.viewConfiguration()) { draft.configuration = this.viewConfiguration(); this.viewCollision = undefined; throw new Error('Graph configuration changed. Review this view again.'); }
+      if (draft.configuration !== this.viewConfiguration()) { draft.configuration = this.viewConfiguration(); this.viewCollision = undefined; fail('Graph configuration changed. Review this view again.'); }
       const saved = draft.folder === undefined ? structuredClone(draft.saved) : folderView(draft.folder, draft.saved.name);
       saved.name = saved.name.trim(); validateSaved([saved]);
       this.saveFocus = !this.root.hidden && this.tool === 'views' && this.body.contains(document.activeElement);

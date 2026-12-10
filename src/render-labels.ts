@@ -6,7 +6,7 @@ import { yieldTask } from './core/scheduler';
 import { overviewScale } from './label-layout';
 interface Glyph { x: number; y: number; w: number; advance: number }
 /** Per level: glyph quads, placed nodes in degree-rank order and each node's degree-weighted size factor. */
-export interface LabelAtlas { canvas: HTMLCanvasElement; levels: Float32Array[]; nodes: Uint32Array[]; scales: Float32Array[]; widths: Map<number, number> }
+export interface LabelAtlas { canvas: HTMLCanvasElement; size: number; levels: Float32Array[]; nodes: Uint32Array[]; scales: Float32Array[]; widths: Map<number, number> }
 /** Graduated labels, ranked focus (0) > direct (1) > ancestor (2) > 2-hop (3) > same group (4), then degree and id; `near` is the
  * touched list from `focusTiers`, `state` its tier bytes. Candidates are capped like the atlas and
  * placed with the same budget and collision grid. Runs once per focus or level-of-detail change. */
@@ -71,10 +71,10 @@ export function labelCandidates(count: number, visible: ArrayLike<number>, offse
 }
 
 /** Rasterize codepoints once, then place bounded lists at each LOD. No per-frame text work. */
-export async function buildLabels(p: RenderProjection, grid: Pick<PickGrid, 'positions' | 'visible' | 'minX' | 'minY' | 'width' | 'height'>, s: Settings, width: number, height: number, font: string, current: () => boolean, visible = grid.visible): Promise<LabelAtlas> {
-  // Anchored names use DOM text. Keep the identical ranking/metrics, not an unused raster or GPU quads.
-  const raster = s.visuals.labelStyle === 'ranked';
-  const canvas = document.createElement('canvas'); canvas.width = canvas.height = raster ? 2048 : 1;
+export async function buildLabels(p: RenderProjection, grid: Pick<PickGrid, 'positions' | 'visible' | 'minX' | 'minY' | 'width' | 'height'>, s: Settings, width: number, height: number, font: string, current: () => boolean, visible = grid.visible, drawCanvas = true): Promise<LabelAtlas> {
+  // Anchored names use DOM text and Canvas 2D draws text directly. Keep ranking/metrics without an unused 16 MiB raster.
+  const raster = s.visuals.labelStyle === 'ranked', size = raster ? 2048 : 1;
+  const canvas = document.createElement('canvas'); canvas.width = canvas.height = raster && drawCanvas ? 2048 : 1;
   const ctx = canvas.getContext('2d')!;
   // Rasterize at the largest degree-weighted size so hub labels stay crisp.
   const tier = s.visuals.labelTierScale, fontSize = Math.min(48, s.labelSize * tier * tier), line = Math.ceil(fontSize * 1.5) + 4, scale = s.labelSize / fontSize;
@@ -85,7 +85,7 @@ export async function buildLabels(p: RenderProjection, grid: Pick<PickGrid, 'pos
     const advance = Math.max(1, ctx.measureText(c).width), w = Math.min(2048, Math.ceil(advance) + 4);
     if (x + w > 2048) { x = 0; y += line; }
     if (y + line > 2048) return glyphs.get('?')!;
-    const g = { x, y, w, advance }; glyphs.set(c, g); if (raster) ctx.fillText(c, x + 2, y + 2); x += w; return g;
+    const g = { x, y, w, advance }; glyphs.set(c, g); if (raster && drawCanvas) ctx.fillText(c, x + 2, y + 2); x += w; return g;
   };
   glyph('?');
   const budget = Math.max(1, Math.min(s.labelsMaxPerViewport, Math.floor(width * height / (s.labelGridCellSize ** 2) * s.labelDensity)));
@@ -96,7 +96,7 @@ export async function buildLabels(p: RenderProjection, grid: Pick<PickGrid, 'pos
     const node = candidates[i]!, path = renderPath(p, node), text = path.slice(path.lastIndexOf('/') + 1).replace(/\.md$/, '').slice(0, 128);
     let w = 0; for (const c of text) w += glyph(c).advance * scale;
     strings.set(node, text); widths.set(node, w);
-    if (i % 128 === 0) { await yieldTask(); if (!current()) throw new Error('Renderer superseded'); }
+    if (i % 128 === 0) { await yieldTask(); if (!current()) throw Error('Renderer superseded'); }
   }
   const predictable = s.nodeSizing.policy === 'predictable', sizes = predictable ? degreeSizes(p.offsets, s.visuals.degreeSizing, s.visuals.degreeCurve) : undefined;
   const multiplier = (node: number) => sizes ? sizes[node]! * (p.carrierNodes[node] ? s.visuals.carrierSize : 1) : 0;
@@ -115,7 +115,7 @@ export async function buildLabels(p: RenderProjection, grid: Pick<PickGrid, 'pos
       for (const c of strings.get(box.node)!) { const g = glyph(c); data.push(box.node, offset, (-s.labelSize / 2 - 2) * z, g.w * k, line * k, g.x / 2048, g.y / 2048, g.w / 2048, line / 2048, importance, multiplier(box.node), left, width); offset += g.advance * k; }
     });
     levels.push(new Float32Array(data)); nodes.push(Uint32Array.from(placed, b => b.node)); scales.push(Float32Array.from(placed, b => grow.get(b.node)!));
-    await yieldTask(); if (!current()) throw new Error('Renderer superseded');
+    await yieldTask(); if (!current()) throw Error('Renderer superseded');
   }
-  return { canvas, levels, nodes, scales, widths };
+  return { canvas, size, levels, nodes, scales, widths };
 }

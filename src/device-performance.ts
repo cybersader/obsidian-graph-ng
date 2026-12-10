@@ -37,14 +37,14 @@ interface DeviceState { settings: DevicePreferences; performanceLog: Performance
 type StorageAccess = () => Pick<Storage, 'getItem' | 'setItem'> | undefined;
 /** Optional device/browser-profile storage, never a host telemetry or authorization boundary. */
 export class DevicePerformanceStore {
-  private storage?: ReturnType<StorageAccess>;
+  #storage?: ReturnType<StorageAccess>;
   private key?: string;
   private layoutRecords = new Map<string, EngineTiming[]>();
   layoutChoices(version: string): EngineTiming[] {
     if (!/^\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(version)) return [];
     let rows = this.layoutRecords.get(version);
     if (!rows) {
-      try { const raw = this.key && this.storage?.getItem(`${this.key}:layout2:${version}`); rows = decodeLayoutSamples(raw && raw.length <= 8192 ? JSON.parse(raw) : []); }
+      try { const raw = this.key && this.#storage?.getItem(`${this.key}:layout2:${version}`); rows = decodeLayoutSamples(raw && raw.length <= 8192 ? JSON.parse(raw) : []); }
       catch { rows = []; }
       this.layoutRecords.clear(); this.layoutRecords.set(version, rows);
     }
@@ -54,17 +54,17 @@ export class DevicePerformanceStore {
     const previous = this.layoutChoices(version), rows = engineTimings([...previous.filter(r => r.bucket !== evictBucket), timing]);
     if (!this.layoutRecords.has(version)) return;
     this.layoutRecords.set(version, rows);
-    try { if (this.key) this.storage?.setItem(`${this.key}:layout2:${version}`, JSON.stringify(rows.map(r => fields.map(f => r[f])))); }
-    catch { this.storage = undefined; }
+    try { if (this.key) this.#storage?.setItem(`${this.key}:layout2:${version}`, JSON.stringify(rows.map(r => fields.map(f => r[f])))); }
+    catch { this.#storage = undefined; }
   }
   constructor(namespace?: string, pluginId = 'graph-ng', access: StorageAccess = () => globalThis.localStorage) {
     if (!namespace || !/^[0-9a-f]{32}$/.test(namespace)) return;
     this.key = `graph-ng:${encodeURIComponent(pluginId)}:${namespace}:performance:v1`;
-    try { this.storage = access(); } catch { /* Disabled browser storage stays session-only. */ }
+    try { this.#storage = access(); } catch { /* Disabled browser storage stays session-only. */ }
   }
   load(legacy: unknown): DeviceState {
     let raw: string | null | undefined;
-    try { raw = this.key && this.storage?.getItem(this.key); } catch { this.storage = undefined; }
+    try { raw = this.key && this.#storage?.getItem(this.key); } catch { this.#storage = undefined; }
     // Shared samples may belong to somebody else. Never migrate them, even when opted in.
     // Layout engine never had a shared preference. Only a local record may opt in.
     let settings: unknown = { ...devicePreferences(legacy), typeFilters: false, quickStart: false, layoutEngine: 'auto' }, log: unknown = [];
@@ -79,8 +79,8 @@ export class DevicePerformanceStore {
   }
   save(input: unknown, log: unknown): DeviceState {
     const settings = devicePreferences(input), state = { settings, performanceLog: settings.performanceDiagnostics ? performanceRecords(log) : [] };
-    try { if (this.key) this.storage?.setItem(this.key, JSON.stringify({ version: 1, ...state })); }
-    catch { this.storage = undefined; /* Runtime settings/log remain the in-memory fallback. */ }
+    try { if (this.key) this.#storage?.setItem(this.key, JSON.stringify({ version: 1, ...state })); }
+    catch { this.#storage = undefined; /* Runtime settings/log remain the in-memory fallback. */ }
     return state;
   }
 }

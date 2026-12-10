@@ -22,21 +22,21 @@ export interface EngineRun {
 }
 /** One instance per layout worker. A graphics failure disables it until worker disposal. */
 export class LayoutEngineSession {
-  private disabled = false;
-  private abort?: AbortController;
-  private deps: EngineDependencies;
+  #disabled = false;
+  #abort?: AbortController;
+  #deps: EngineDependencies;
   constructor(dependencies: Partial<EngineDependencies> = {}) {
-    this.deps = { quality: graphicsQuality, adapter: requestComputeAdapter, graphics: WebGpuLayout.create, now: () => performance.now(), watchdogMs: 5000, ...dependencies };
+    this.#deps = { quality: graphicsQuality, adapter: requestComputeAdapter, graphics: WebGpuLayout.create, now: () => performance.now(), watchdogMs: 5000, ...dependencies };
   }
-  stop() { this.abort?.abort(); }
-  private async bounded<T>(work: Promise<T>, controller: AbortController): Promise<T> {
+  stop() { this.#abort?.abort(); }
+  async #bounded<T>(work: Promise<T>, controller: AbortController): Promise<T> {
     let timer: ReturnType<typeof setTimeout> | undefined, cancel = () => {};
     try {
       return await Promise.race([work, new Promise<never>((_, reject) => {
         cancel = () => reject(new Error('Graphics cancelled'));
         controller.signal.addEventListener('abort', cancel, { once: true });
         if (controller.signal.aborted) cancel();
-        timer = setTimeout(() => controller.abort(), this.deps.watchdogMs);
+        timer = setTimeout(() => controller.abort(), this.#deps.watchdogMs);
       })]);
     } finally { clearTimeout(timer); controller.signal.removeEventListener('abort', cancel); }
   }
@@ -44,7 +44,7 @@ export class LayoutEngineSession {
     const preference = run.preference ?? 'auto', automatic = preference === 'auto';
     let status: EngineStatus = { engine: 'processor', automatic, reason: automatic ? 'small' : 'manual' };
     const total = input.movable ? options.relaxIterations : options.iterations;
-    const controller = this.abort = new AbortController();
+    const controller = this.#abort = new AbortController();
     let gpu: GraphicsSolver | undefined, positions = input.initial, iteration = 0, settled = false, looksDone = false;
     const visual = visualStop(options, true, !!input.movable);
     const report = (engine: EngineStatus['engine'], reason: EngineStatus['reason'], evictBucket?: number) => {
@@ -56,38 +56,38 @@ export class LayoutEngineSession {
     const nextBatch = (i: number, end: number) => Math.min(options.convergenceThreshold > 0 ? 1 : 4, visual ? VISUAL_STRIDE - i % VISUAL_STRIDE : Infinity, end - i, every - i % every, batch - i % batch);
     const buffer = run.buffer ?? ((length: number) => new Float32Array(length));
     let timing: EngineTiming | undefined;
-    const deadline = run.quickStart ? this.deps.now() + 2000 : Infinity;
+    const deadline = run.quickStart ? this.#deps.now() + 2000 : Infinity;
     let budgetDraft = false, active = true;
-    const budget = () => budgetDraft = !!run.quickStart && !run.stopped() && this.deps.now() >= deadline;
+    const budget = () => budgetDraft = !!run.quickStart && !run.stopped() && this.#deps.now() >= deadline;
     const result = () => ({ positions: positions!, budgetDraft, settled: !budgetDraft && !run.stopped() && settled && !looksDone, looksDone: !budgetDraft && !run.stopped() && looksDone,
       engineStatus: timing && !run.stopped() ? { ...status, timing } : status });
     try {
       if (!Number.isSafeInteger(every) || every < 1) throw Error('Invalid layout stream cadence');
       const record = automatic && engineTimings(run.remembered).find(r => r.bucket === bucket && r.every === every && r.batch === batch && r.mode === mode);
-      if (automatic && bucket && !this.deps.quality(bucket)) report('processor', 'quality');
+      if (automatic && bucket && !this.#deps.quality(bucket)) report('processor', 'quality');
       else if (record && chooseLayoutEngine(record, total) === 'processor') report('processor', 'remembered');
       else if (!run.stopped() && preference !== 'processor' && (!automatic || bucket)) {
         const requirements = computeRequirements(input, options);
-        if (this.disabled || !requirements) report('processor', this.disabled ? 'failed' : 'unsupported');
+        if (this.#disabled || !requirements) report('processor', this.#disabled ? 'failed' : 'unsupported');
         else try {
-          const start = this.deps.now(), adapter = await this.bounded(this.deps.adapter(), controller);
+          const start = this.#deps.now(), adapter = await this.#bounded(this.#deps.adapter(), controller);
           if (!adapter || !adapterSupports(adapter, requirements)) report('processor', adapter ? 'unsupported' : 'unavailable', record ? bucket : undefined);
           else {
-            const creating = this.deps.graphics(adapter, input, options, controller.signal);
+            const creating = this.#deps.graphics(adapter, input, options, controller.signal);
             creating.then(x => { if (controller.signal.aborted) x.destroy(); }, () => {});
-            gpu = await this.bounded(creating, controller);
+            gpu = await this.#bounded(creating, controller);
             if (!automatic || record) report('graphics', automatic ? 'remembered' : 'manual');
             else {
-              const cpuStart = this.deps.now(), gpuSetup = cpuStart - start;
-              const trial = new LayoutSolver(input, options), cpuReady = this.deps.now();
+              const cpuStart = this.#deps.now(), gpuSetup = cpuStart - start;
+              const trial = new LayoutSolver(input, options), cpuReady = this.#deps.now();
               await runLayoutStream(input, options, every, () => {}, run.yieldNow, undefined, undefined, run.stopped, trial, Math.min(8, total));
-              const gpuStart = this.deps.now(), iterations = trial.iteration;
+              const gpuStart = this.#deps.now(), iterations = trial.iteration;
               for (let i = 0; i < iterations && !run.stopped();) {
-                const n = nextBatch(i, iterations); await this.bounded(gpu.batch(n), controller); i += n; await run.yieldNow();
+                const n = nextBatch(i, iterations); await this.#bounded(gpu.batch(n), controller); i += n; await run.yieldNow();
               }
               if (!run.stopped()) {
                 [timing] = engineTimings([{ bucket, mode, batch, every, iterations, cpuSetup: cpuReady - cpuStart, gpuSetup,
-                  cpuStep: (gpuStart - cpuReady) / iterations, gpuStep: (this.deps.now() - gpuStart) / iterations, measuredAt: Date.now() }]);
+                  cpuStep: (gpuStart - cpuReady) / iterations, gpuStep: (this.#deps.now() - gpuStart) / iterations, measuredAt: Date.now() }]);
                 const engine = timing ? chooseLayoutEngine(timing, total) : 'processor';
                 if (engine === 'graphics') gpu.reset();
                 report(engine, 'timing');
@@ -96,7 +96,7 @@ export class LayoutEngineSession {
           }
           if (gpu && status.engine === 'graphics') {
             while (iteration < total && !run.stopped()) {
-              const n = nextBatch(iteration, total), step = await this.bounded(gpu.batch(n), controller);
+              const n = nextBatch(iteration, total), step = await this.#bounded(gpu.batch(n), controller);
               if (step.positions.length !== input.count * 2 || !step.positions.every(Number.isFinite) || !Number.isFinite(step.quiet) || !Number.isFinite(step.movement) || visual && !Number.isFinite(step.extent)) throw Error('Invalid graphics result');
               positions = step.positions; iteration += n;
               settled = step.quiet >= Math.min(total, options.convergenceIterations);
@@ -111,7 +111,7 @@ export class LayoutEngineSession {
           }
         } catch {
           timing = undefined;
-          if (!run.stopped()) { this.disabled = true; report('processor', 'failed', bucket); }
+          if (!run.stopped()) { this.#disabled = true; report('processor', 'failed', bucket); }
           else if (iteration) return result();
         }
       }
@@ -121,13 +121,13 @@ export class LayoutEngineSession {
         report(status.engine, 'unchanged'); return result();
       }
       if (!run.stopped() && (status.reason === 'manual' || status.reason === 'small')) run.status?.(status);
-      let hintAt = !this.disabled && preference !== 'graphics' && run.status ? this.deps.now() + 8000 : Infinity;
+      let hintAt = !this.#disabled && preference !== 'graphics' && run.status ? this.#deps.now() + 8000 : Infinity;
       const checkpoint = () => {
         if (budget()) return true;
-        if (hintAt !== Infinity && this.deps.now() >= hintAt) {
+        if (hintAt !== Infinity && this.#deps.now() >= hintAt) {
           hintAt = Infinity;
           const limits = computeRequirements(input, options);
-          if (limits) void this.deps.adapter().then(adapter => {
+          if (limits) void this.#deps.adapter().then(adapter => {
             if (active && !run.stopped() && adapter && adapterSupports(adapter, limits)) { status = { ...status, tryGraphics: true }; run.status?.(status); }
           }).catch(() => {}); // Optional help must never delay or fail the solve.
         }
@@ -137,6 +137,6 @@ export class LayoutEngineSession {
       positions = await runLayoutStream(iteration ? { ...input, initial: positions } : input, options, every,
         (frame, step) => run.emit(frame, iteration + step, total, status), run.yieldNow, buffer, (s, steps, visual) => { settled = s; looksDone = visual; if (!iteration && !steps && run.stopped()) report(status.engine, 'unchanged'); }, run.stopped, undefined, total - iteration, iteration, run.wantsFrame, checkpoint);
       return result();
-    } finally { active = false; release(); controller.abort(); if (this.abort === controller) this.abort = undefined; }
+    } finally { active = false; release(); controller.abort(); if (this.#abort === controller) this.#abort = undefined; }
   }
 }

@@ -2,7 +2,7 @@ export class SpatialGrid {
   private cells = new Map<string, number[]>();
   readonly cellSize: number;
   constructor(readonly positions: Float32Array, nodesPerCell: number) {
-    if (!Number.isFinite(nodesPerCell) || nodesPerCell <= 0) throw new Error('nodesPerCell must be positive');
+    if (!Number.isFinite(nodesPerCell) || nodesPerCell <= 0) throw Error('nodesPerCell must be positive');
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
     for (let i = 0; i < positions.length; i += 2) { minX = Math.min(minX, positions[i]!); maxX = Math.max(maxX, positions[i]!); minY = Math.min(minY, positions[i + 1]!); maxY = Math.max(maxY, positions[i + 1]!); }
     this.cellSize = Math.max(Number.EPSILON, Math.sqrt(Math.max(1, (maxX - minX) * (maxY - minY)) * nodesPerCell / Math.max(1, positions.length / 2)));

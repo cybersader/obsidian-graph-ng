@@ -11,24 +11,24 @@ interface PreviewRenderer {
 /** With one worker credit, arrivals normally cannot overlap a paint. If they do,
  * keep just the newest waiting snapshot; only the original delivery owns a credit. */
 export class FrameCadence {
-  private waiting?: { positions: Float32Array };
+  #waiting?: { positions: Float32Array };
   constructor(private paint: (p: Float32Array) => void, private recycle: (p: Float32Array) => void) {}
   push(positions: Float32Array, renderer: PreviewRenderer): void | false | Promise<void> {
-    if (this.waiting) { this.recycle(this.waiting.positions); this.waiting.positions = positions; return false; }
-    const slot = this.waiting = { positions };
+    if (this.#waiting) { this.recycle(this.#waiting.positions); this.#waiting.positions = positions; return false; }
+    const slot = this.#waiting = { positions };
     const drawn = renderer.onLayoutPaint(() => {
-      if (this.waiting !== slot) return;
-      this.waiting = undefined; this.paint(slot.positions);
+      if (this.#waiting !== slot) return;
+      this.#waiting = undefined; this.paint(slot.positions);
     });
     // Context loss/disposal also releases the draw promise, without running the update.
-    return drawn?.then(() => { if (this.waiting === slot) this.clear(); });
+    return drawn?.then(() => { if (this.#waiting === slot) this.clear(); });
   }
-  clear() { if (this.waiting) this.recycle(this.waiting.positions); this.waiting = undefined; }
+  clear() { if (this.#waiting) this.recycle(this.#waiting.positions); this.#waiting = undefined; }
 }
 export class LayoutPreview {
   private renderer?: PreviewRenderer;
   private next?: Float32Array;
-  private starting?: Promise<void>;
+  #starting?: Promise<void>;
   private closed = false;
   private frames = new FrameCadence(p => {
     const r = this.renderer;
@@ -45,8 +45,8 @@ export class LayoutPreview {
     if (this.renderer) return this.frames.push(positions, this.renderer);
     if (this.next) this.recycle(this.next);
     this.next = positions;
-    if (this.starting) return false;
-    return this.starting = this.start();
+    if (this.#starting) return false;
+    return this.#starting = this.start();
   }
   private async start() {
     const positions = this.next!; this.next = undefined;
@@ -57,13 +57,13 @@ export class LayoutPreview {
       if (!current()) { this.renderer.dispose(); this.recycle(this.renderer.positions); this.renderer = undefined; }
       else if (this.next) { const next = this.next; this.next = undefined; await this.push(next); }
     } catch (e) { this.recycle(positions); if (current()) { this.closed = true; this.failed(e); } }
-    finally { this.starting = undefined; if (this.next) this.recycle(this.next); this.next = undefined; }
+    finally { this.#starting = undefined; if (this.next) this.recycle(this.next); this.next = undefined; }
   }
   /** Stop streams first; optionally hold the last painted preview until its replacement is ready. */
   async finish(retain = false) {
     this.closed = true; this.frames.clear();
     if (this.next) this.recycle(this.next); this.next = undefined;
-    await this.starting;
+    await this.#starting;
     if (retain) return;
     this.renderer?.dispose(); if (this.renderer) this.recycle(this.renderer.positions);
     this.renderer = undefined;

@@ -19,8 +19,8 @@ export function ensureContrast(color: RGB, background: RGB, ratio: number): RGB 
 /** Calm, distinguishable categorical hues (ontology-neutral: assigned by group order). */
 const CATEGORICAL = ['#6ea8fe', '#f2b46d', '#7fd1a8', '#c9a0f5', '#f08f8f', '#5cc8d6', '#d8c66b', '#f5a3cf', '#9fb8d8', '#a4d65e', '#e5a07a', '#8e9cf8'];
 export function categorical(count: number, background: RGB): Uint8Array {
-  const dark = isDark(background), out = new Uint8Array(Math.max(1, count) * 4);
-  for (let i = 0; i < count; i++) {
+  const dark = isDark(background), out = new Uint8Array(Math.max(1, count) * 4), period = CATEGORICAL.length * 3, unique = Math.min(count, period);
+  for (let i = 0; i < unique; i++) {
     let c = parseHex(CATEGORICAL[i % CATEGORICAL.length]!);
     // Later cycles shift lightness so repeated hues stay separable.
     const cycle = Math.floor(i / CATEGORICAL.length) % 3, shift = cycle === 1 ? -.22 : cycle === 2 ? .18 : 0;
@@ -28,6 +28,7 @@ export function categorical(count: number, background: RGB): Uint8Array {
     if (!dark) c = c.map(v => Math.round(v * .78)) as RGB;
     out.set([...ensureContrast(c, background, 3), 255], i * 4);
   }
+  for (let i = period; i < count; i += period) out.set(out.subarray(0, Math.min(period, count - i) * 4), i * 4);
   return out;
 }
 /** Explicit placeholder groups (no value / no match / outside a prefix) are not a

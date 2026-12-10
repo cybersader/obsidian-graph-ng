@@ -308,3 +308,39 @@ test('long Processor pass offers Graphics only after a capable adapter answers, 
     expect(probes).toBe(1); expect(offered).toBe(available); expect(result.engineStatus.engine).toBe('processor');
   }
 });
+
+test('WebGpuLayout compiles 5 shader modules and encodes a multi-step batch into one compute pass', async () => {
+  const { WebGpuLayout } = await import('../src/webgpu-layout');
+  let modules = 0, passes = 0, dispatches = 0;
+  const fakeBuffer = (size: number) => {
+    const ab = new ArrayBuffer(size);
+    return { destroy() {}, async mapAsync() {}, getMappedRange: () => ab, unmap() {} };
+  };
+  const fakeDevice = {
+    lost: new Promise(() => {}),
+    addEventListener() {},
+    queue: { writeBuffer() {}, submit() {} },
+    createBuffer: ({ size }: { size: number }) => fakeBuffer(size),
+    createBindGroupLayout: () => ({}),
+    createBindGroup: () => ({}),
+    createPipelineLayout: () => ({}),
+    createShaderModule: () => { modules++; return { getCompilationInfo: async () => ({ messages: [] }) }; },
+    createComputePipelineAsync: async () => ({}),
+    createCommandEncoder: () => ({
+      beginComputePass: () => { passes++; return { setPipeline() {}, setBindGroup() {}, dispatchWorkgroups() { dispatches++; }, end() {} }; },
+      copyBufferToBuffer() {},
+      finish: () => ({}),
+    }),
+    pushErrorScope() {},
+    popErrorScope: async () => null,
+    destroy() {},
+  };
+  const fakeAdapter = { limits: new Proxy({}, { get: () => 1e12 }), requestDevice: async () => fakeDevice } as unknown as ComputeAdapter;
+  const solver = await WebGpuLayout.create(fakeAdapter, input(16), options(), new AbortController().signal);
+  try {
+    expect(modules).toBe(5);
+    await solver.batch(4);
+    expect(passes).toBe(1);
+    expect(dispatches).toBe(4 * 35);
+  } finally { solver.destroy(); }
+});

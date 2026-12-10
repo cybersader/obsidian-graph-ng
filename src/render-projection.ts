@@ -10,7 +10,7 @@ export type RenderProjection = Pick<Projection, 'offsets' | 'source' | 'target' 
 };
 const decoder = new TextDecoder('utf-8', { fatal: true });
 export function renderPath(p: RenderProjection, node: number): string {
-  if (!Number.isSafeInteger(node) || node < 0 || node >= p.nodeCount) throw new Error('RENDER_PATH_INDEX');
+  if (!Number.isSafeInteger(node) || node < 0 || node >= p.nodeCount) throw Error('RENDER_PATH_INDEX');
   return decoder.decode(p.paths.bytes.subarray(p.paths.offsets[node], p.paths.offsets[node + 1]));
 }
 export function renderProjection(p: Projection, declaration?: GraphDeclaration): RenderProjection {

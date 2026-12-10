@@ -1,3 +1,4 @@
+import { fail, isInt } from "./core/declaration";
 import { layoutIdentity, usesVisualStop, validateLayout } from './core/layout-options';
 import { probeGpu } from './gpu-probe';
 import { renderProjection } from './render-projection';
@@ -10,17 +11,18 @@ import { checked, cooperative, filterSteps, groupSteps, lowerPredicate, lowerGro
 import { identityDeclaration, digest, canonical, layoutDeclaration } from './core/declaration';
 import { declaredKeys } from './core/columns';
 import { buildProjection, colorGroups, NONE, type FactRow, type Projection, type DictionaryColumn } from './core/projection';
-import { contractGroups, validateGroupProjection, type GroupProjection } from './core/group-projection';
+import { contractGroups, validateGroupProjection, type GroupContribution, type GroupProjection } from './core/group-projection';
 import { unpackRows, transferables } from './core/columns';
-import { generationKey } from './core/generation';
+import { canonicalRows, generationKey } from './core/generation';
 import { warmLayout, validSavedLayout } from './core/incremental';
 import { CACHE_FORMAT, decodeLayout, encodeLayout, type BinaryLayout, type GenerationMeta } from './core/binary-layout';
 import { edgeHashes, hashEdge, edgeHashSet } from './core/edge-hash';
 import { layoutProducer, evaluation, type PipelineRequest, type PipelineConfig, type LayoutResult } from './pipeline';
-import { carrierHiddenBy, emptyView, explore, groupColumn, hide, relationshipNotes, searchSteps, withoutTypes, type ExploreResult, type ExploreView } from './core/explore';
+import { carrierHiddenBy, emptyView, explore, groupColumn, hide, relationshipNotes, searchSteps, type ExploreResult, type ExploreView } from './core/explore';
 const rows = new Map<string, FactRow>();
+let cachedRowsSchema = '', cachedRowsPayload = '';
 let config: PipelineConfig, meta: GenerationMeta, projection: Projection, visible: Uint8Array;
-let contracted: ReturnType<typeof contractGroups>, positions: Float32Array | undefined, saved: BinaryLayout | undefined;
+let contracted: GroupProjection, viewHiddenType: Uint8Array | undefined, positions: Float32Array | undefined, saved: BinaryLayout | undefined;
 /** Unverified coordinates are same-declaration, in-memory hints only, never a disk generation. */
 let interim: (BinaryLayout & Pick<LayoutResult, 'budgetDraft' | 'engineStatus'>) | undefined;
 let cacheable = false;
@@ -32,18 +34,31 @@ let complete = true, projectionRevision = -1, colors: Uint32Array = new Uint32Ar
 /** Every applied view (project, regroup, filter, derived source) gets its own generation;
  * member/contribution reads must name it, so no lookup can cross groupings. */
 let viewGeneration = 0;
+const checkRev = (rev: number) => { if (rev !== projectionRevision) fail('Projection generation changed'); };
+const checkView = (rev: number, view: number) => { checkRev(rev); if (view !== viewGeneration) fail('View generation changed'); };
 function applyView(view: ExploreView, prepared?: { base: Uint8Array; group: DictionaryColumn; hidden: number[]; why: Uint8Array }) {
   viewGeneration++;
   const filters = config.predicate ? [...view.filters, config.predicate] : view.filters;
   explored = explore(projection, config.declaration, { ...view, filters }, colors, config.groupLevel, { facetValues: config.facetValues ?? 50 }, prepared);
   visible = explored.visible;
   const source = { values: explored.groupKeys, codes: explored.groupCodes, encoded: explored.groupLabels !== explored.groupKeys };
-  contracted = contractGroups({ ...withoutTypes(projection, view.hiddenTypes), groups: [source] }, visible, 0);
+  if (view.hiddenTypes.length) {
+    const hidden = new Set(view.hiddenTypes);
+    viewHiddenType = Uint8Array.from(projection.types, t => hidden.has(t) ? 1 : 0);
+  } else viewHiddenType = undefined;
+  contracted = contractGroups({ ...projection, groups: [source] }, visible, 0, false, viewHiddenType).projection;
   if (filters.length) {
-    // Relationship notes alone, cached per projection, so a filter can say what it hides of them in either display.
-    if (carrierCache?.[0] !== projection) carrierCache = [projection, relationshipNotes(projection.carrierPaths.flatMap(path => rows.get(path) ?? []), config.declaration)];
-    explored.carrierHidden = carrierHiddenBy(carrierCache[1], filters);
-  }
+    if (config.declaration.display.reifiedAsNodes && prepared && !filters.some(f => f.kind === 'expr' && f.expr.includes('degree'))) {
+      const counts = new Array<number>(filters.length).fill(0), why = prepared.why, cn = projection.carrierNodes;
+      let anyCarrier = false;
+      for (let i = 0; i < cn.length; i++) if (cn[i]) { anyCarrier = true; if (why[i]) counts[why[i]! - 1]!++; }
+      explored.carrierHidden = anyCarrier ? counts : undefined;
+    } else {
+      // Relationship notes alone, cached per projection, so a filter can say what it hides of them in either display.
+      if (carrierCache?.[0] !== projection) carrierCache = [projection, relationshipNotes(projection.carrierPaths.flatMap(path => rows.get(path) ?? []), config.declaration)];
+      explored.carrierHidden = carrierHiddenBy(carrierCache[1], filters);
+    }
+  } else carrierCache = undefined;
   return explored;
 }
 let carrierCache: [Projection, Projection | undefined] | undefined;
@@ -69,7 +84,10 @@ let declarationHash = '', layoutHash = '', hashes: Uint32Array = new Uint32Array
 const producer = () => layoutProducer(config.layoutEngine);
 function configKey(input: FactRow[], layout: PipelineConfig['layout']) {
   const family = producer() + (config.layoutEngine === 'graphics' ? '/graphics' : '');
-  return generationKey(input, config.declaration, layout, `${family}/stream${config.streamEveryIterations}/group${config.groupLevel}/${config.source}/format${CACHE_FORMAT}`);
+  const ld = layoutDeclaration(config.declaration, layout.force.familyPull > 0);
+  const schema = canonical(identityDeclaration(ld));
+  if (schema !== cachedRowsSchema) { cachedRowsPayload = canonicalRows(input, ld); cachedRowsSchema = schema; }
+  return generationKey(input, config.declaration, layout, `${family}/stream${config.streamEveryIterations}/group${config.groupLevel}/${config.source}/format${CACHE_FORMAT}`, cachedRowsPayload);
 }
 function configLayoutHash(layout: PipelineConfig['layout']) {
   const engine = config.layoutEngine;
@@ -83,11 +101,7 @@ const matches = (g: GenerationMeta) => compatible(g) && g.declarationHash === de
 /** Cached paints are the unfiltered declared grouping; a persisted view is reapplied live. */
 const exactCoordinates = (g: BinaryLayout) => g.meta.key === meta.key && g.identities.length === projection.identities.length && g.identities.every((id, i) => id === projection.identities[i]);
 function exactSaved() { return !!(complete && !interim && saved && matches(saved.meta) && exactCoordinates(saved)); }
-function cacheSummary() { return contractGroups(projection, undefined, config.groupLevel).projection; }
-function groupSummary(p: GroupProjection): GroupProjection {
-  // Carrier/contribution objects remain worker-owned and are read a page at a time.
-  return { ...p, groupEdges: p.groupEdges.map(e => ({ ...e, carriers: { kind: e.carriers.kind, ids: [] } })) };
-}
+function cacheSummary() { return contractGroups(projection, undefined, config.groupLevel, false).projection; }
 async function solve(input: LayoutInput, options: PipelineConfig['layout'], revision: number, stopped: () => boolean, quickStart = false, preference = config.layoutEngine, remembered = config.engineChoices) {
   const arrange = isolateRing(input), demand = preview, total = input.movable ? options.relaxIterations : options.iterations;
   const result = await engines.run(input, options, {
@@ -110,7 +124,7 @@ async function handle(r: PipelineRequest, revision: number, control: EvaluationC
   switch (r.kind) {
     case 'gpu': return typeof OffscreenCanvas === 'undefined' ? undefined : probeGpu(new OffscreenCanvas(1, 1));
     case 'external': {
-      if (r.bytes.byteLength > r.maxBytes) throw new Error('Projection byte limit exceeded');
+      if (r.bytes.byteLength > r.maxBytes) fail('Projection byte limit exceeded');
       const value: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(r.bytes)); validateGroupProjection(value, r.limits); return value;
     }
     case 'configure': {
@@ -125,6 +139,7 @@ async function handle(r: PipelineRequest, revision: number, control: EvaluationC
       return { declarationHash, layoutHash, held: Boolean(interim || saved && matches(saved.meta)), ingestHash: await digest({ source: config.source, keys: declaredKeys(config.declaration), producers: config.declaration.edges.flatMap(e => e.kind === 'producer' ? [e.producer] : []).sort() }) };
     }
     case 'rows':
+      cachedRowsSchema = cachedRowsPayload = '';
       if (r.reset) rows.clear();
       for (const path of r.removed ?? []) rows.delete(path);
       for (const row of unpackRows(r.columns)) rows.set(row.path, row);
@@ -147,17 +162,16 @@ async function handle(r: PipelineRequest, revision: number, control: EvaluationC
       return encodeLayout({ meta: m, identities: old.identities, positions: Float32Array.from(old.positions), edgeKeys: keys });
     }
     case 'project': {
-      preparedLayout = undefined;
-      projectionRevision = revision;
-      complete = r.complete !== false;
-      positions = undefined;
-      // An unfiltered rebuild never consults the carrier cache. Drop the old pair before allocating its successor.
-      carrierCache = undefined;
+      projectionRevision = revision; complete = r.complete !== false;
+      // Drop prior full-graph structures and mismatched preview buffers before allocating the successor.
+      preparedLayout = positions = carrierCache = viewHiddenType = explored = undefined;
+      projection = contracted = undefined!; recycled.length = 0;
+      visible = new Uint8Array(); colors = hashes = new Uint32Array();
       const input = [...rows.values()];
       projection = buildProjection(input, config.declaration);
       colors = colorGroups(projection, config.declaration);
       applyView(config.view ?? emptyView());
-      self.postMessage({ kind: 'groups', revision, view: viewGeneration, projection: groupSummary(contracted.projection) });
+      self.postMessage({ kind: 'groups', revision, view: viewGeneration, projection: contracted });
       const key = await configKey(input, config.layout);
       meta = { format: CACHE_FORMAT, key, declarationHash, layoutHash, layout: config.layout, producer: producer(), source: config.source, groupLevel: config.groupLevel, streamEveryIterations: config.streamEveryIterations };
       hashes = edgeHashes(projection);
@@ -171,7 +185,7 @@ async function handle(r: PipelineRequest, revision: number, control: EvaluationC
       return structuredClone({ projection: renderProjection(projection, config.declaration), visible, colors, explore: explored, view: viewGeneration });
     }
     case 'recompute': {
-      if (revision !== projectionRevision || !positions) throw new Error('Projection generation changed');
+      checkRev(revision); if (!positions) fail('Projection generation changed');
       validateLayout(r.options);
       const start = performance.now();
       // Resolve the engine once: an omitted override inherits the configured engine
@@ -183,7 +197,7 @@ async function handle(r: PipelineRequest, revision: number, control: EvaluationC
     }
     case 'adoptLayout': {
       const pending = preparedLayout;
-      if (!pending || pending.revision !== revision || revision !== projectionRevision) throw new Error('Layout generation changed');
+      if (!pending || pending.revision !== revision || revision !== projectionRevision) fail('Layout generation changed');
       const options = pending.options;
       config = { ...config, layoutEngine: pending.layoutEngine, engineChoices: pending.engineChoices };
       const nextDeclarationHash = await digest(identityDeclaration(layoutDeclaration(config.declaration, options.force.familyPull > 0)));
@@ -198,7 +212,7 @@ async function handle(r: PipelineRequest, revision: number, control: EvaluationC
       return { ...meta, cacheable: complete && cacheable };
     }
     case 'layout': {
-      if (revision !== projectionRevision) throw new Error('Projection generation changed');
+      checkRev(revision);
       // Visual layouts use options.seed alone. Full-policy generations keep their historical XOR salt.
       const start = performance.now(), seed = usesVisualStop(config.layout) ? 0 : Number.parseInt(meta.key.slice(0, 8), 16);
       let engineStatus: EngineStatus | undefined;
@@ -219,7 +233,7 @@ async function handle(r: PipelineRequest, revision: number, control: EvaluationC
         if (prior) {
           input = warmLayout({ identities: prior.identities, positions: prior.positions }, projection, seed, config.layout);
           const old = edgeHashSet(prior.edgeKeys); let added = 0;
-          for (let i = 0; i < hashes.length; i += 2) if (!old.has(`${hashes[i]}:${hashes[i + 1]}`)) { added++; input.movable![projection.source[i / 2]!] = 1; input.movable![projection.target[i / 2]!] = 1; }
+          for (let i = 0; i < hashes.length; i += 2) if (!old.has(hashes[i]!, hashes[i + 1]!)) { added++; input.movable![projection.source[i / 2]!] = 1; input.movable![projection.target[i / 2]!] = 1; }
           const affected = input.movable!.slice();
           for (let i = 0; i < affected.length; i++) if (affected[i]) for (let j = projection.offsets[i]!; j < projection.offsets[i + 1]!; j++) input.movable![projection.targets[j]!] = 1;
           // Relaxing a mostly new graph from hints would be worse than a full cold layout. An
@@ -249,48 +263,64 @@ async function handle(r: PipelineRequest, revision: number, control: EvaluationC
       return { positions: positions.slice(), milliseconds, cached: Boolean(exact && fromSaved), reused, stored, settled, looksDone, budgetDraft, engineStatus };
     }
     case 'encode':
-      if (!positions || !cacheable) throw new Error('Layout not settled');
-      if (!complete) throw new Error('Projection incomplete');
+      if (!positions || !cacheable) fail('Layout not settled');
+      if (!complete) fail('Projection incomplete');
       return encodeLayout({ meta, identities: projection.identities, positions, edgeKeys: hashes, groups: saved?.meta.key === meta.key && saved.groups ? saved.groups : cacheSummary() });
     case 'explore': {
-      if (revision !== projectionRevision) throw new Error('Projection generation changed');
+      checkRev(revision);
       // Colors are presentation-only: a legend edit re-evaluates rules on existing
       // columns without changing layout identity or re-ingesting notes.
       const prepared = await cooperative(viewSteps(r.view, r.colors), control);
       colors = prepared.colors;
       config = { ...config, declaration: r.colors ? { ...config.declaration, colors: r.colors } : config.declaration, view: r.view, facetValues: r.facetValues };
       const result = applyView(r.view, prepared);
-      return structuredClone({ explore: result, colors, groups: groupSummary(contracted.projection), view: viewGeneration });
+      return structuredClone({ explore: result, colors, groups: contracted, view: viewGeneration });
     }
     case 'search': {
       // Ranked find-a-note over the cached search text; only the count and bounded note indices leave the worker.
-      if (revision !== projectionRevision) throw new Error('Projection generation changed');
+      checkRev(revision);
       const count = { total: 0 }, hits = await cooperative(searchSteps(projection, String(r.query), r.visible, 20, 4096, count), control);
       return { nodes: hits.map(h => h.node), total: count.total };
     }
     case 'expression-count': {
-      if (revision !== projectionRevision) throw new Error('Projection generation changed');
+      checkRev(revision);
       const ast = checked(r.expr, r.context);
       if (r.context === 'group') return { matched: projection.paths.length, total: projection.paths.length, groups: (await cooperative(groupSteps(projection, ast), control)).values.length };
       return { matched: (await cooperative(filterSteps(projection, ast), control)).reduce((a, b) => a + b, 0), total: projection.paths.length };
     }
-    case 'members':
-      if (revision !== projectionRevision) throw new Error('Projection generation changed');
-      if (r.view !== viewGeneration) throw new Error('View generation changed');
-      return Uint32Array.from(contracted.members.get(r.group) ?? []);
+    case 'members': {
+      checkView(revision, r.view);
+      const code = Number(r.group), codes = explored?.groupCodes, out: number[] = [];
+      if (codes && String(code) === r.group) for (let i = 0; i < visible.length; i++) if (visible[i] && codes[i] === code) out.push(i);
+      return new Uint32Array(out);
+    }
     case 'relationships': {
       // Bounded detail for selected rows: the declaring rule's name and the relationship note's path.
-      if (revision !== projectionRevision) throw new Error('Projection generation changed');
+      checkRev(revision);
       return r.edges.slice(0, 64).map(e => {
-        if (!Number.isSafeInteger(e) || e < 0 || e >= projection.source.length) throw new Error('RELATIONSHIP_INDEX');
+        if (!isInt(e) || e < 0 || e >= projection.source.length) fail('RELATIONSHIP_INDEX');
         const c = projection.carrier[e]!; return { rule: config.declaration.edges[projection.rule?.[e] ?? -1]?.name, carrier: c === NONE ? undefined : projection.carrierPaths[c] };
       });
     }
     case 'contributions': {
-      if (revision !== projectionRevision) throw new Error('Projection generation changed');
-      if (r.view !== viewGeneration) throw new Error('View generation changed');
-      const items = contracted.contributions.get(r.pair) ?? [];
-      return { total: items.length, items: items.slice(r.offset, r.offset + r.count) };
+      checkView(revision, r.view);
+      const codes = explored?.groupCodes, items: GroupContribution[] = [];
+      let parsed: unknown; try { parsed = JSON.parse(r.pair); } catch { return { total: 0, items }; }
+      if (!codes || !Array.isArray(parsed) || parsed.length !== 2) return { total: 0, items };
+      const ga = +parsed[0], gb = +parsed[1];
+      if (String(ga) !== parsed[0] || String(gb) !== parsed[1]) return { total: 0, items };
+      const lo = Math.min(ga, gb), hi = Math.max(ga, gb), start = Math.max(0, r.offset), end = start + Math.max(0, r.count);
+      const { source: src, target: dst, type: ty, types, carrier: car, carrierPaths: cp, paths } = projection;
+      let total = 0;
+      for (let i = 0; i < src.length; i++) {
+        const s = src[i]!, t = dst[i]!, ti = ty[i]!;
+        if (!visible[s] || !visible[t] || viewHiddenType?.[ti]) continue;
+        const cs = codes[s]!, ct = codes[t]!;
+        if (Math.min(cs, ct) !== lo || Math.max(cs, ct) !== hi) continue;
+        if (total >= start && total < end) items.push({ source: paths[s]!, target: paths[t]!, type: types[ti]!, carrier: cp[car[i]!] });
+        total++;
+      }
+      return { total, items };
     }
   }
 }
@@ -305,7 +335,13 @@ self.onmessage = (event: MessageEvent<PipelineRequest & { id: number; revision: 
   if (recycle.kind === 'preview-wanted') { if (recycle.id === layoutRequest && preview) preview.wanted = recycle.wanted; return; }
   if (recycle.kind === 'stop-layout') { if (recycle.id === layoutRequest) { cancelled.add(recycle.id); engines.stop(); } return; }
   if (recycle.kind === 'cancel-evaluation') { if ([...evaluations.values()].includes(recycle.id)) cancelled.add(recycle.id); return; }
-  if (recycle.kind === 'recycle') { if (recycle.buffer && recycled.length < 2) recycled.push(recycle.buffer); return; }
+  if (recycle.kind === 'recycle') {
+    if (recycle.buffer) {
+      for (let i = recycled.length - 1; i >= 0; i--) if (recycled[i]!.byteLength !== recycle.buffer.byteLength) recycled.splice(i, 1);
+      if (recycled.length < 2) recycled.push(recycle.buffer);
+    }
+    return;
+  }
   // Backwards-compatible deterministic layout protocol used by existing harness consumers.
   if (event.data.input) { const start = performance.now(); try { const p = runLayout(event.data.input, event.data.options); self.postMessage({ positions: p, milliseconds: performance.now() - start }, { transfer: [p.buffer] }); } catch (error) { self.postMessage({ error: String(error) }); } return; }
   const r = event.data;

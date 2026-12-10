@@ -114,7 +114,7 @@ export interface Action {
 export class ActionRegistry {
   private list: Action[] = [];
   register(action: Action): () => void {
-    if (this.list.some(a => a.id === action.id)) throw new Error(`Duplicate action: ${action.id}`);
+    if (this.list.some(a => a.id === action.id)) throw Error(`Duplicate action: ${action.id}`);
     const order = action.order ?? 1000, at = this.list.findIndex(a => (a.order ?? 1000) > order);
     this.list.splice(at < 0 ? this.list.length : at, 0, action);
     return () => { const i = this.list.indexOf(action); if (i >= 0) this.list.splice(i, 1); };
@@ -163,8 +163,8 @@ for (const action of MENU_ACTIONS) actions.register(action);
 /** Pointer, wheel and keyboard input for one renderer: drag and pinch, hover, click versus
  * Ctrl-click, and key actions through the registry. */
 export class Interaction {
-  private pointers = new Map<number, { x: number; y: number }>();
-  private moved = false;
+  #pointers = new Map<number, { x: number; y: number }>();
+  #moved = false;
   private downX = 0;
   private downY = 0;
   private lastPointer?: { clientX: number; clientY: number };
@@ -183,22 +183,22 @@ export class Interaction {
     this.release(); this.gestures.dispose();
   }
   /** Drop active pointers (context loss, dispose). */
-  release() { this.pointers.clear(); this.gestures.cancel(); }
+  release() { this.#pointers.clear(); this.gestures.cancel(); }
   /** Re-run hover at the last pointer position after coordinates change under it. */
   clearHover() { this.lastPointer = undefined; this.host.setHover(-1, -1); }
-  replayHover() { if (!this.pointers.size && this.lastPointer) this.pointerMove({ ...this.lastPointer, pointerId: -1 } as PointerEvent); }
-  pointerDown = (e: PointerEvent) => { const h = this.host; if (!h.live || e.button > 0) return; h.stopFlight(); this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY }); h.canvas.setPointerCapture(e.pointerId); this.downX = e.clientX; this.downY = e.clientY; this.moved = this.pointers.size > 1;
+  replayHover() { if (!this.#pointers.size && this.lastPointer) this.pointerMove({ ...this.lastPointer, pointerId: -1 } as PointerEvent); }
+  pointerDown = (e: PointerEvent) => { const h = this.host; if (!h.live || e.button > 0) return; h.stopFlight(); this.#pointers.set(e.pointerId, { x: e.clientX, y: e.clientY }); h.canvas.setPointerCapture(e.pointerId); this.downX = e.clientX; this.downY = e.clientY; this.#moved = this.#pointers.size > 1;
     // A still touch held for 500 ms opens the menu; a drag, a second finger or lifting cancels it.
-    if (e.pointerType === 'touch' && !this.moved) this.gestures.hold(() => { const r = h.canvas.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top, node = h.pick(x, y); this.pointerCancel(e); this.gestures.open(node, node < 0 ? h.pickEdge(x, y) : -1, e.clientX, e.clientY); });
+    if (e.pointerType === 'touch' && !this.#moved) this.gestures.hold(() => { const r = h.canvas.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top, node = h.pick(x, y); this.pointerCancel(e); this.gestures.open(node, node < 0 ? h.pickEdge(x, y) : -1, e.clientX, e.clientY); });
     else this.gestures.unpress();
   };
   pointerMove = (e: PointerEvent) => {
     const h = this.host; if (!h.live) return;
     this.rememberPointer(e);
-    const old = this.pointers.get(e.pointerId);
+    const old = this.#pointers.get(e.pointerId);
     if (old) {
-      if (Math.hypot(e.clientX - this.downX, e.clientY - this.downY) > 3) { this.moved = true; this.gestures.unpress(); }
-      if (this.pointers.size === 2) { for (const [id, other] of this.pointers) if (id !== e.pointerId) { const before = Math.hypot(old.x - other.x, old.y - other.y), after = Math.hypot(e.clientX - other.x, e.clientY - other.y); if (before > 0 && after > 0) h.zoomAt(before / after, 0, 0); } }
+      if (Math.hypot(e.clientX - this.downX, e.clientY - this.downY) > 3) { this.#moved = true; this.gestures.unpress(); }
+      if (this.#pointers.size === 2) { for (const [id, other] of this.#pointers) if (id !== e.pointerId) { const before = Math.hypot(old.x - other.x, old.y - other.y), after = Math.hypot(e.clientX - other.x, e.clientY - other.y); if (before > 0 && after > 0) h.zoomAt(before / after, 0, 0); } }
       else h.panBy(e.clientX - old.x, e.clientY - old.y);
       old.x = e.clientX; old.y = e.clientY; return;
     }
@@ -211,11 +211,11 @@ export class Interaction {
   };
   pointerUp = (e: PointerEvent) => {
     const h = this.host; if (!h.live) return;
-    this.gestures.unpress(); const had = this.pointers.delete(e.pointerId); if (h.canvas.hasPointerCapture(e.pointerId)) h.canvas.releasePointerCapture(e.pointerId);
+    this.gestures.unpress(); const had = this.#pointers.delete(e.pointerId); if (h.canvas.hasPointerCapture(e.pointerId)) h.canvas.releasePointerCapture(e.pointerId);
     // Paint cannot replay hover while dragging. On the final hovering device's release,
     // hit-test the current painted frame at the release coordinates. Never synthesize a touch hover.
-    if (had && !this.pointers.size && this.lastPointer && e.pointerType !== 'touch') this.pointerMove(e);
-    if (had && !this.moved) {
+    if (had && !this.#pointers.size && this.lastPointer && e.pointerType !== 'touch') this.pointerMove(e);
+    if (had && !this.#moved) {
       const rect = h.canvas.getBoundingClientRect(), x = e.clientX - rect.left, y = e.clientY - rect.top, hub = h.pickHub(x, y);
       if (hub >= 0) { h.openHub(hub); return; }
       // A touch tap only selects (precise taps on dense graphs misfire); mouse/pen clicks still open.
@@ -230,18 +230,18 @@ export class Interaction {
       h.selectNote(node, !direct); if (node >= 0 && direct) h.open(node);
     }
   };
-  pointerCancel = (e: PointerEvent) => { this.gestures.unpress(); this.pointers.delete(e.pointerId); this.moved = true; };
+  pointerCancel = (e: PointerEvent) => { this.gestures.unpress(); this.#pointers.delete(e.pointerId); this.#moved = true; };
   /** Right-click (or the browser's own long-press menu): the menu for the note, line or empty canvas under the pointer. */
   contextMenu = (e: MouseEvent) => {
     e.preventDefault(); const h = this.host; if (!h.live) return;
-    this.gestures.unpress(); if (this.pointers.size) this.moved = true;
+    this.gestures.unpress(); if (this.#pointers.size) this.#moved = true;
     const r = h.canvas.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top, node = h.pick(x, y);
     this.gestures.open(node, node < 0 ? h.pickEdge(x, y) : -1, e.clientX, e.clientY);
   };
   pointerLeave = (e?: PointerEvent) => {
     const h = this.host, next = e?.relatedTarget;
     if (next && h.owns(next)) return;
-    this.lastPointer = undefined; if (!this.pointers.size) { this.hoverHub = -1; h.setHover(-1, -1); h.hint(-1, -1, -1, false); }
+    this.lastPointer = undefined; if (!this.#pointers.size) { this.hoverHub = -1; h.setHover(-1, -1); h.hint(-1, -1, -1, false); }
   };
   wheel = (e: WheelEvent) => {
     e.preventDefault(); const h = this.host; if (!h.live) return;

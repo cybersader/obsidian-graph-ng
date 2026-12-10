@@ -1,3 +1,4 @@
+import { fail } from "./core/declaration";
 import type { Projection } from './core/projection';
 
 /** Adaptive CSS-pixel radius: never magnify an already legible dot. Fan-out spends emphasis
@@ -16,11 +17,11 @@ export class PositionBounds {
   readonly width: number;
   readonly height: number;
   constructor(readonly positions: Float32Array, readonly visible: Uint8Array, validateHidden = true) {
-    if (positions.length !== visible.length * 2) throw new Error('RENDER_POSITION_COUNT');
+    if (positions.length !== visible.length * 2) fail('RENDER_POSITION_COUNT');
     let x = Infinity, y = Infinity, xx = -Infinity, yy = -Infinity;
     for (let i = 0; i < visible.length; i++) if (validateHidden || visible[i]) {
       const a = positions[i * 2]!, b = positions[i * 2 + 1]!;
-      if (!Number.isFinite(a) || !Number.isFinite(b)) throw new Error('RENDER_NONFINITE_POSITION');
+      if (!Number.isFinite(a) || !Number.isFinite(b)) fail('RENDER_NONFINITE_POSITION');
       if (!visible[i]) continue;
       x = Math.min(x, a); y = Math.min(y, b); xx = Math.max(xx, a); yy = Math.max(yy, b);
     }
@@ -272,16 +273,16 @@ export function segmentDistance(x: number, y: number, ax: number, ay: number, bx
 export interface LabelBox { node: number; x: number; y: number; w: number; h: number }
 /** Precomputed at fixed LOD scales; pan is a translation, never a new collision pass. */
 export function placeLabels(candidates: readonly LabelBox[], cellSize: number, budget: number): LabelBox[] {
-  if (!Number.isFinite(cellSize) || cellSize <= 0 || !Number.isSafeInteger(budget) || budget < 1) throw new Error('LABEL_GEOMETRY_RANGE: positive cell size and safe positive budget required');
+  if (!Number.isFinite(cellSize) || cellSize <= 0 || !Number.isSafeInteger(budget) || budget < 1) fail('LABEL_GEOMETRY_RANGE: positive cell size and safe positive budget required');
   const cells = new Map<string, LabelBox[]>(), result: LabelBox[] = [], wide: LabelBox[] = [];
   // A wide box uses exact comparisons against accepted labels, not traversal of
   // an enormous spatial extent. Work is bounded by the supplied candidate/budget count.
   const cellBudget = Math.max(1, Math.min(budget, candidates.length));
   const overlaps = (a: LabelBox, b: LabelBox) => a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
   for (const box of candidates) {
-    if (![box.x, box.y, box.w, box.h, box.x + box.w, box.y + box.h].every(Number.isFinite) || box.w < 0 || box.h < 0) throw new Error('LABEL_GEOMETRY_RANGE: nonfinite or negative label geometry');
+    if (![box.x, box.y, box.w, box.h, box.x + box.w, box.y + box.h].every(Number.isFinite) || box.w < 0 || box.h < 0) fail('LABEL_GEOMETRY_RANGE: nonfinite or negative label geometry');
     const x0 = Math.floor(box.x / cellSize), x1 = Math.floor((box.x + box.w) / cellSize), y0 = Math.floor(box.y / cellSize), y1 = Math.floor((box.y + box.h) / cellSize);
-    if (![x0, x1, y0, y1].every(Number.isSafeInteger)) throw new Error('LABEL_GEOMETRY_RANGE: cell coordinates exceed exact integer precision');
+    if (![x0, x1, y0, y1].every(Number.isSafeInteger)) fail('LABEL_GEOMETRY_RANGE: cell coordinates exceed exact integer precision');
     const columns = x1 - x0 + 1, rows = y1 - y0 + 1;
     const broad = columns > cellBudget || rows > cellBudget || columns * rows > cellBudget;
     let collision = (broad ? result : wide).some(b => overlaps(box, b));

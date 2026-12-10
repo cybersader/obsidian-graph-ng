@@ -40,7 +40,7 @@ export const PHYSICS_PRESETS: readonly [string, Partial<Record<Scaled, number>>]
 ];
 export function presetValues(name: string, base: PhysicsPreset = physicsDefaults()): PhysicsPreset {
   const preset = PHYSICS_PRESETS.find(([label]) => label === name);
-  if (!preset) throw new Error(`Unknown layout preset: ${name}`);
+  if (!preset) throw Error(`Unknown layout preset: ${name}`);
   const out = { ...base };
   for (const [key, factor] of Object.entries(preset[1]) as [Scaled, number][]) {
     const [min, max] = PRESET_BOUNDS[key], value = Math.min(max, Math.max(min, base[key] * factor));
@@ -52,7 +52,7 @@ export function presetValues(name: string, base: PhysicsPreset = physicsDefaults
 export function physicsSettings(settings: Settings, values: PhysicsValues): Settings {
   const force: Force = { ...settings.layout.force };
   for (const key of FORCE_KEYS) if (values[key as PhysicsKey] !== undefined) (force as unknown as Record<string, unknown>)[key] = values[key as PhysicsKey];
-  for (const key of Object.keys(values)) if (!FORCE_KEYS.includes(key as keyof ForceSettings) && key !== 'iterations' && key !== 'layoutEngine' && key !== 'finishFully') throw new Error(`Unknown layout control: ${key}`);
+  for (const key of Object.keys(values)) if (!FORCE_KEYS.includes(key as keyof ForceSettings) && key !== 'iterations' && key !== 'layoutEngine' && key !== 'finishFully') throw Error(`Unknown layout control: ${key}`);
   const next = { ...settings, ...(values.layoutEngine === undefined ? {} : { layoutEngine: values.layoutEngine }), layout: { ...settings.layout, ...(values.finishFully === undefined ? {} : { finishFully: values.finishFully }), ...(values.iterations === undefined ? {} : { iterations: values.iterations }), force } };
   validateSettings(next); return next;
 }

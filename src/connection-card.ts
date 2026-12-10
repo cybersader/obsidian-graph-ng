@@ -15,18 +15,24 @@ export interface ConnectionGroup { type: string; out: boolean; nodes: number[] }
 function neighbours(u: number, inc: Incidence, p: Columns, on: On, vis: ArrayLike<number> | undefined, visit: (edge: number, node: number, dot: boolean) => void, scan = () => true, trace?: (edge: number) => void) {
   const own = (e: number, c: number) => !!p.carrierNodes[c] && p.carrier[e]! + 1 === p.carrierNodes[c];
   const other = (e: number, a: number) => p.source[e] === a ? p.target[e]! : p.source[e]!;
-  // One representative near leg per actual rule. Store near rows, not copies of carrier fan-out.
-  let carriers: Map<number, Map<number, number>> | undefined;
+  // One representative near leg per actual rule. Flat number map when no multi-rule column exists.
+  const hasRule = !!p.rule;
+  let carriers: Map<number, number | Map<number, number>> | undefined;
   for (let j = inc.offsets[u]!; j < inc.offsets[u + 1]!; j++) {
     if (!scan()) return;
     const e = inc.edges[j]!, v = other(e, u);
     if (!on(e) || vis && !vis[v] || v === u) continue;
     trace?.(e);
     if (!own(e, v)) { visit(e, v, false); continue; }
-    const key = 2 * v + Number(p.target[e] === v), rule = p.rule?.[e] ?? 0;
-    let near = (carriers ??= new Map()).get(key);
-    if (!near) carriers.set(key, near = new Map());
-    if (!near.has(rule)) { near.set(rule, e); visit(e, v, true); }
+    const key = 2 * v + Number(p.target[e] === v);
+    if (!hasRule) {
+      if (!(carriers ??= new Map()).has(key)) { carriers.set(key, e); visit(e, v, true); }
+    } else {
+      const rule = p.rule![e] ?? 0;
+      let near = (carriers ??= new Map()).get(key) as Map<number, number> | undefined;
+      if (!near) carriers.set(key, near = new Map());
+      if (!near.has(rule)) { near.set(rule, e); visit(e, v, true); }
+    }
   }
   if (!carriers) return;
   for (const [key, near] of carriers) {
@@ -35,7 +41,7 @@ function neighbours(u: number, inc: Incidence, p: Columns, on: On, vis: ArrayLik
       if (!scan()) return;
       const f = inc.edges[k]!;
       if ((out ? p.source[f] : p.target[f]) !== v || !on(f) || !own(f, v)) continue;
-      const e = near.get(p.rule?.[f] ?? 0), w = out ? p.target[f]! : p.source[f]!;
+      const e = hasRule ? (near as Map<number, number>).get(p.rule![f] ?? 0) : near as number, w = out ? p.target[f]! : p.source[f]!;
       if (e !== undefined && w !== u && (!vis || vis[w])) { trace?.(f); visit(e, w, false); }
     }
   }
@@ -59,7 +65,7 @@ export function connectionGroups(focus: number, inc: Incidence, p: Columns, on: 
 }
 /** Undirected semantic hops: owned relationship-note dots are transparent but retained.
  * Work is bounded by incident rows, including carrier fan-out. `truncated` is never silent. */
-export function reach(focus: number, inc: Incidence, p: Columns, on: On, vis: ArrayLike<number>, hops: number, budget = 200000, consume = () => budget-- > 0, trace?: (edge: number) => void) {
+export function reach(focus: number, inc: Incidence, p: Columns, on: On, vis: ArrayLike<number>, hops: number, budget = 200000, consume = () => budget-- > 0, trace?: (edge: number) => void, interior?: Set<number>) {
   const nodes = new Set<number>(); let direct = 0, second = 0, truncated = false;
   if (focus < 0 || !vis[focus]) return { nodes, direct, second, truncated };
   nodes.add(focus); let wave = [focus];
@@ -72,6 +78,7 @@ export function reach(focus: number, inc: Incidence, p: Columns, on: On, vis: Ar
         nodes.add(w); if (!dot) { next.push(w); if (h === 0) direct++; else second++; }
       }, scan, trace);
       if (truncated) break;
+      interior?.add(u);
     }
     wave = next;
   }
@@ -84,13 +91,14 @@ export function reach(focus: number, inc: Incidence, p: Columns, on: On, vis: Ar
  * adjacent to the region: travel reveals its target, never the traveller's other neighbours. */
 export function neighbourhood(focus: number, hops: number, expanded: Set<number>, inc: Incidence, p: Columns, on: On, base: Uint8Array, shown: Iterable<number> = []) {
   let budget = 200000; const scan = () => budget-- > 0, edges = new Set<number>(), trace = (e: number) => { edges.add(e); };
-  const result = reach(focus, inc, p, on, base, hops, 0, scan, trace), mask = new Uint8Array(base.length), frontier = new Map<number, number>();
+  const interior = new Set<number>();
+  const result = reach(focus, inc, p, on, base, hops, 0, scan, trace, interior), mask = new Uint8Array(base.length), frontier = new Map<number, number>();
   // Fixpoint: an expansion may hang off a travel target and a target off an expansion.
   const todo = new Set(expanded); let size = 0;
   while (size < result.nodes.size) {
     size = result.nodes.size;
     for (const n of todo) if (result.nodes.has(n)) {
-      todo.delete(n); const more = reach(n, inc, p, on, base, 1, 0, scan, trace); for (const v of more.nodes) result.nodes.add(v);
+      todo.delete(n); const more = reach(n, inc, p, on, base, 1, 0, scan, trace, interior); for (const v of more.nodes) result.nodes.add(v);
       result.truncated ||= more.truncated;
     }
     for (const t of shown) if (base[t] && !result.nodes.has(t)) {
@@ -99,8 +107,10 @@ export function neighbourhood(focus: number, hops: number, expanded: Set<number>
     }
   }
   for (const n of result.nodes) mask[n] = 1;
+  const hidden = new Set<number>();
   for (const n of result.nodes) {
-    const hidden = new Set<number>();
+    if (interior.has(n)) continue;
+    hidden.clear();
     neighbours(n, inc, p, on, base, (_, w, dot) => { if (!dot && !mask[w]) hidden.add(w); }, scan);
     if (budget < 0) { result.truncated = true; break; }
     if (hidden.size) frontier.set(n, hidden.size);
@@ -232,30 +242,31 @@ export class ConnectionCard {
   private navInput?: HTMLInputElement;
   private navStatus?: HTMLElement;
   private navId = `graph-ng-connections-${++navigatorId}`;
-  private moving = false;
+  #moving = false;
   private lensToggle?: HTMLElement;
-  private more?: HTMLDetailsElement;
-  constructor(readonly root: HTMLElement, private host: CardHost) {}
+  #more?: HTMLDetailsElement;
+  #host: CardHost;
+  constructor(readonly root: HTMLElement, host: CardHost) { this.#host = host; }
   show(n: number) {
     if (n !== this.node) { this.setQuery(''); this.navOpen.clear(); this.navPages.clear(); this.navSecond.clear(); this.navGroupLimit = 100; this.navSections = []; }
-    this.node = n; if (!this.moving) this.history.visit(n); this.render();
+    this.node = n; if (!this.#moving) this.history.visit(n); this.render();
   }
   /** Closing keeps the visit history (the breadcrumb outlives the card); the renderer clears it on a view change. */
-  hide() { this.setQuery(this.navQuery); if (this.node >= 0) this.host.disclose?.(this.node, undefined, []); this.node = -1; this.rows = []; this.size = undefined; this.lensToggle = this.more = undefined; this.navList = this.navInput = this.navStatus = undefined; this.navSections = []; this.root.textContent = ''; this.root.removeAttribute?.('aria-label'); }
+  hide() { this.setQuery(this.navQuery); if (this.node >= 0) this.#host.disclose?.(this.node, undefined, []); this.node = -1; this.rows = []; this.size = undefined; this.lensToggle = this.#more = undefined; this.navList = this.navInput = this.navStatus = undefined; this.navSections = []; this.root.textContent = ''; this.root.removeAttribute?.('aria-label'); }
   /** Back (-1) or forward (1) through visited notes, also from a closed card (the breadcrumb). */
   step(step: number) {
-    if (this.host.canTravel?.() === false) return true; // Consume the shortcut; do not fall through to directional selection.
+    if (this.#host.canTravel?.() === false) return true; // Consume the shortcut; do not fall through to directional selection.
     const n = this.history.go(step); if (n === undefined) return false;
-    this.moving = true; try { this.go(n); } finally { this.moving = false; }
+    this.#moving = true; try { this.go(n); } finally { this.#moving = false; }
     return true;
   }
   /** Travel, keeping keyboard focus inside the card when it was there. */
   private go(n: number) {
-    const kept = this.root.contains(document.activeElement); this.host.travel(n);
+    const kept = this.root.contains(document.activeElement); this.#host.travel(n);
     if (kept) (this.rows[0] ?? this.root.querySelector('button'))?.focus();
   }
   render() {
-    const n = this.node, h = this.host, c = this.root, name = h.name(n), { groups, direct, hidden: scopedEmpty } = h.groups(n);
+    const n = this.node, h = this.#host, c = this.root, name = h.name(n), { groups, direct, hidden: scopedEmpty } = h.groups(n);
     const before = this.navSections, initial = !before.length; this.navSections = navigatorSections(groups, h, n);
     if (this.navTimer !== undefined) this.setQuery(this.navInput!.value); // typing still pending survives the rebuild
     // Section keys are group codes: after a regroup a code may name another group, so drop open/closed/page state
@@ -287,7 +298,7 @@ export class ConnectionCard {
     const hidden = h.frontier?.(n) ?? 0;
     if (direct || h.isolated()) primary.append(button(h.isolated() ? 'Show all notes' : 'Show only connections', h.isolated() ? 'Show all notes' : 'Show only connections of ' + name, act('isolate'), 'graph-ng-isolate-toggle'));
     if (h.isolated() && hidden) primary.append(button(`Expand ${hidden} hidden neighbours`, `Add ${hidden} hidden neighbours of ${name}`, act('expand')));
-    const more = this.more = c.appendChild(el('details', '', 'graph-ng-card-more')) as HTMLDetailsElement;
+    const more = this.#more = c.appendChild(el('details', '', 'graph-ng-card-more')) as HTMLDetailsElement;
     disclosure(more, 'More actions');
     more.ontoggle = () => { this.size = undefined; h.cue(-1); };
     const actions = disclosureBody(more).appendChild(el('div', '', 'graph-ng-card-actions')), tool = (text: string, a: CardAction) => actions.appendChild(button(text, text + ': ' + name, act(a)));
@@ -319,14 +330,14 @@ export class ConnectionCard {
     if (q !== this.navQuery) this.navShown = ROWS;
     this.navQuery = q; if (this.navInput) this.navInput.value = q;
   }
-  private title = (e: ConnectionEntry) => entryTitle(e, this.host);
+  #title = (e: ConnectionEntry) => entryTitle(e, this.#host);
   /** One connection button; search results also name the group. */
-  private row(entry: ConnectionEntry, flat: boolean) {
-    const relation = this.host.relationship?.(entry.node), title = this.title(entry);
+  #row(entry: ConnectionEntry, flat: boolean) {
+    const relation = this.#host.relationship?.(entry.node), title = this.#title(entry);
     const row = button('', '', () => this.go(entry.node), 'graph-ng-connection');
     // A referenced text label avoids Obsidian's aria-label tooltip on the row.
     row.removeAttribute('aria-label'); row.setAttribute('aria-labelledby', `${this.navId}-note-${entry.node}`);
-    const swatch = row.appendChild(el('span', '', 'graph-ng-swatch')); swatch.style.background = this.host.color(entry.node);
+    const swatch = row.appendChild(el('span', '', 'graph-ng-swatch')); swatch.style.background = this.#host.color(entry.node);
     const text = row.appendChild(el('span', '', 'graph-ng-connection-text'));
     const label = text.appendChild(el('span', middleTruncate(title, 72), 'graph-ng-connection-title')); label.title = title;
     label.id = `${this.navId}-note-${entry.node}`;
@@ -340,9 +351,9 @@ export class ConnectionCard {
       detail.appendChild(el('span', middleTruncate(full, 72), 'graph-ng-endpoints')).title = full;
     }
     detail.id = label.id + '-relation'; row.setAttribute('aria-describedby', detail.id);
-    row.onmouseenter = () => this.host.cue(entry.node); row.onmouseleave = () => this.host.cue(-1);
-    row.onfocus = () => { label.textContent = title; this.size = undefined; this.host.cue(entry.node); };
-    row.onblur = () => { label.textContent = middleTruncate(title, 72); this.size = undefined; this.host.cue(-1); }; this.rows.push(row);
+    row.onmouseenter = () => this.#host.cue(entry.node); row.onmouseleave = () => this.#host.cue(-1);
+    row.onfocus = () => { label.textContent = title; this.size = undefined; this.#host.cue(entry.node); };
+    row.onblur = () => { label.textContent = middleTruncate(title, 72); this.size = undefined; this.#host.cue(-1); }; this.rows.push(row);
     return row;
   }
   /** Repaint only results: typing never replaces the input, moves the camera or changes selection.
@@ -354,10 +365,10 @@ export class ConnectionCard {
     const open = sections.filter(s => this.navOpen.has(s.key)), scoped = total > ROWS && open.length > 0 && open.length < sections.length;
     list.textContent = ''; this.root.scrollTop = 0; this.rows = []; this.size = undefined;
     if (searching) {
-      const found = filterConnections(sections, this.navQuery, this.title), shown = this.navShown;
+      const found = filterConnections(sections, this.navQuery, this.#title), shown = this.navShown;
       this.navStatus!.textContent = plural(found.length, 'matching connection');
       if (!found.length) list.append(el('div', 'No matching connections', 'graph-ng-explore-note'));
-      for (const entry of found.slice(0, shown)) list.append(this.row(entry, true));
+      for (const entry of found.slice(0, shown)) list.append(this.#row(entry, true));
       if (found.length > shown) list.append(button(`Show ${Math.min(ROWS, found.length - shown)} more`, 'Show more matching connections', () => {
         const scroll = this.root.scrollTop; this.navShown += ROWS; this.paintConnections(); this.root.scrollTop = scroll; this.rows[shown]?.focus();
       }, 'graph-ng-connection-more'));
@@ -387,7 +398,7 @@ export class ConnectionCard {
           two.dataset.second = String(key); two.setAttribute('aria-pressed', String(on));
         }
         const limit = this.navPages.get(key) ?? ROWS;
-        for (const entry of entries.slice(0, limit)) body.append(this.row(entry, false));
+        for (const entry of entries.slice(0, limit)) body.append(this.#row(entry, false));
         if (entries.length > limit) body.append(button(`Show ${Math.min(ROWS, entries.length - limit)} more`, `Show more connections in ${label}`, () => {
           const scroll = this.root.scrollTop, at = this.rows.findIndex(r => body.contains(r)); this.navPages.set(key, limit + ROWS); this.paintConnections(); this.root.scrollTop = scroll; this.rows[at + limit]?.focus();
         }, 'graph-ng-connection-more'));
@@ -397,12 +408,12 @@ export class ConnectionCard {
         (list.querySelector(`[data-group="${next.key}"]`) as HTMLElement | null)?.focus();
       }));
     }
-    this.host.disclose?.(this.node, scoped ? open.flatMap(s => s.entries.map(e => e.node)) : undefined, scoped ? open.filter(s => this.navSecond.has(s.key)).flatMap(s => s.entries.map(e => e.node)) : []);
+    this.#host.disclose?.(this.node, scoped ? open.flatMap(s => s.entries.map(e => e.node)) : undefined, scoped ? open.filter(s => this.navSecond.has(s.key)).flatMap(s => s.entries.map(e => e.node)) : []);
     // Clear any obsolete row cue and schedule the host to remeasure the changed card rectangle.
-    this.host.cue(-1);
+    this.#host.cue(-1);
   }
   /** Reflect the host's lens state on the Lens action (aria-pressed). */
-  syncLens() { if (this.lensToggle && this.node >= 0) this.lensToggle.setAttribute('aria-pressed', String(!!this.host.lensed?.(this.node))); }
+  syncLens() { if (this.lensToggle && this.node >= 0) this.lensToggle.setAttribute('aria-pressed', String(!!this.#host.lensed?.(this.node))); }
   /** "+N more" opens a predictable navigator destination, not an unbounded flat list. */
   showAll() {
     if (!this.navInput) return;
@@ -418,8 +429,8 @@ export class ConnectionCard {
     // The card's input owns text-editing keys (especially L/R); never forward them to graph actions.
     else if (inBox && e.key !== 'Escape' && !alt) { e.stopPropagation?.(); return true; }
     else if (e.key === 'Escape' && (this.navQuery || this.navInput?.value)) { this.setQuery(''); this.paintConnections(); this.navInput!.focus({ preventScroll: true }); }
-    else if (e.key === 'Escape' && this.more?.open) { this.more.open = false; this.more.querySelector('summary')?.focus(); }
-    else if (e.key === 'Escape') this.host.close();
+    else if (e.key === 'Escape' && this.#more?.open) { this.#more.open = false; this.#more.querySelector('summary')?.focus(); }
+    else if (e.key === 'Escape') this.#host.close();
     else if (alt) this.step(e.key === 'ArrowLeft' ? -1 : 1);
     else if (i === 0 && e.key === 'ArrowUp' && this.navInput) this.navInput.focus({ preventScroll: true });
     else if (i >= 0 && e.key === 'Enter') this.rows[i]!.click();

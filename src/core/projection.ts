@@ -1,3 +1,4 @@
+import { fail } from "./declaration";
 import { expressionFilter, expressionGroup, lowerGroup, lowerPredicate } from './expr/engine';
 import { canonical, folderPath, groupColumn as declaredGroupColumn, predicateColumn, type GraphDeclaration, type Predicate, type Scalar } from './declaration';
 export interface FactRow {
@@ -46,116 +47,205 @@ export interface Projection {
 export const NONE = 0xffffffff;
 const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
 const scalar = (v: unknown): v is Scalar => v === null || typeof v === 'string' || typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v));
-const values = (v: unknown): string[] => (Array.isArray(v) ? v : [v]).filter(scalar).filter(x => x !== null).map(String);
+const values = (v: unknown): string[] => typeof v === 'string' ? [v] : v == null ? [] : Array.isArray(v) ? v.filter(x => x !== null && scalar(x)).map(String) : scalar(v) ? [String(v)] : [];
 const has = (r: FactRow, k: string) => Object.hasOwn(r.properties, k);
 /** The first reified rule a row satisfies: the row is that rule's relationship note. */
 export const relationshipRule = (r: FactRow, d: GraphDeclaration) => d.edges.find(e => e.kind === 'reified' && has(r, e.sourceProperty) && has(r, e.targetProperty));
-function column(items: string[]): DictionaryColumn {
-  const dict = [...new Set(items)].sort(compare), index = new Map(dict.map((x, i) => [x, i]));
-  return { values: dict, codes: Uint32Array.from(items, x => index.get(x)!) };
+function remapDictionary(dict: string[], codes: Uint32Array): DictionaryColumn {
+  const n = dict.length;
+  if (!dict.some((v, i) => i > 0 && dict[i - 1]! > v)) return { values: dict, codes };
+  const order = Array.from({ length: n }, (_, i) => i).sort((a, b) => compare(dict[a]!, dict[b]!));
+  const next = new Array<string>(n), remap = new Uint32Array(n);
+  for (let i = 0; i < n; i++) { const old = order[i]!; next[i] = dict[old]!; remap[old] = i; }
+  for (let i = 0; i < codes.length; i++) codes[i] = remap[codes[i]!]!;
+  return { values: next, codes };
+}
+function propertyColumn(nodes: readonly FactRow[], key: string): DictionaryColumn {
+  const n = nodes.length, codes = new Uint32Array(n), dict: string[] = [], rawMap = new Map<unknown, number>(), canonMap = new Map<string, number>();
+  const intern = (s: string) => { let c = canonMap.get(s); if (c === undefined) { c = dict.length; dict.push(s); canonMap.set(s, c); } return c; };
+  for (let i = 0; i < n; i++) {
+    const v = nodes[i]!.properties[key];
+    if (v === null || typeof v !== 'object') {
+      let c = rawMap.get(v);
+      if (c === undefined) rawMap.set(v, c = intern(JSON.stringify(v) ?? 'undefined'));
+      codes[i] = c;
+    } else codes[i] = intern(canonical(v));
+  }
+  return remapDictionary(dict, codes);
 }
 export function buildProjection(input: readonly FactRow[], d: GraphDeclaration): Projection {
-  const sorted = [...input].sort((a, b) => compare(a.path, b.path));
-  const allPaths = new Map<string, number>(), byId = new Map<string, number[]>();
-  const rowIds = sorted.map((r, i) => {
-    if (allPaths.has(r.path)) throw new Error(`Duplicate path: ${r.path}`);
+  const sorted = input.some((r, i) => i > 0 && input[i - 1]!.path > r.path) ? [...input].sort((a, b) => compare(a.path, b.path)) : input;
+  const nIn = sorted.length, allPaths = new Map<string, number>(), byId = new Map<string, number>();
+  const excluded = new Uint8Array(nIn), rowIds = new Array<string>(nIn), idKeys = d.identity;
+  for (let i = 0; i < nIn; i++) {
+    const r = sorted[i]!;
+    if (i > 0 && sorted[i - 1]!.path === r.path) fail(`Duplicate path: ${r.path}`);
     allPaths.set(r.path, i);
-    const value = d.identity.map(k => r.properties[k.key]).find(v => scalar(v) && v !== null && String(v).length > 0);
-    const id = value === undefined ? r.path : String(value), owners = byId.get(id);
-    if (owners) owners.push(i); else byId.set(id, [i]);
-    return id;
-  });
-  const excluded = new Set<number>();
-  for (const owners of byId.values()) if (owners.length > 1) for (const owner of owners) excluded.add(owner);
-  rowIds.forEach((id, i) => { const pathOwner = allPaths.get(id); if (pathOwner !== undefined && pathOwner !== i) { excluded.add(i); excluded.add(pathOwner); } });
-  const quarantined = sorted.flatMap((r, i) => excluded.has(i) ? [{ path: r.path, id: rowIds[i]! }] : []);
-  const rows = sorted.filter((_, i) => !excluded.has(i));
-  const gone = new Set(quarantined.flatMap(q => [q.id, q.path])), dropped: NonNullable<Projection['dropped']> = Object.create(null);
+    let id = r.path;
+    for (let k = 0; k < idKeys.length; k++) {
+      const v = r.properties[idKeys[k]!.key];
+      if (v !== null && scalar(v)) { const s = String(v); if (s.length > 0) { id = s; break; } }
+    }
+    rowIds[i] = id;
+    const prev = byId.get(id);
+    if (prev === undefined) byId.set(id, i);
+    else { excluded[i] = 1; if (prev >= 0) { excluded[prev] = 1; byId.set(id, -1); } }
+  }
+  for (let i = 0; i < nIn; i++) {
+    const id = rowIds[i]!;
+    if (id !== sorted[i]!.path) {
+      const pathOwner = allPaths.get(id);
+      if (pathOwner !== undefined && pathOwner !== i) { excluded[i] = 1; excluded[pathOwner] = 1; }
+    }
+  }
+  const quarantined: { path: string; id: string }[] = [], rows: FactRow[] = [], keptIds: string[] = [], gone = new Set<string>();
+  for (let i = 0; i < nIn; i++) {
+    const r = sorted[i]!, id = rowIds[i]!;
+    if (excluded[i]) { quarantined.push({ path: r.path, id }); gone.add(id); gone.add(r.path); }
+    else { rows.push(r); keptIds.push(id); }
+  }
+  const dropped: NonNullable<Projection['dropped']> = Object.create(null);
   const tally = (rule: string) => dropped[rule] ??= { drawn: 0, missing: 0, excluded: 0, lines: 0 }, missed: string[][] = [];
-  const miss = (rule: string, from: string, ...refs: string[]) => { const t = tally(rule); if (refs.some(r => gone.has(r))) t.excluded++; else if (refs.some(r => carriers.has(r))) t.lines++; else { t.missing++; if (missed.length < 100) missed.push([rule, from, refs.join(', ')]); } };
   const own = (r: FactRow, e: GraphDeclaration['edges'][number]) => e.kind === 'inline' ? values(r.properties[e.key]).length : e.kind === 'producer' ? r.links?.[e.producer]?.length ?? 0 : values(r.properties[e.sourceProperty]).length * values(r.properties[e.targetProperty]).length;
   // A quarantined source loses its relationships too; each counts once, whatever its destination.
-  sorted.forEach((r, i) => { if (excluded.has(i)) for (const e of d.edges) if (e.kind !== 'reified' || has(r, e.sourceProperty) && has(r, e.targetProperty)) tally(e.name).excluded += own(r, e); });
-  const rowIndex = new Map(rows.map((row, i) => [row.path, i]));
-  // Relationship notes by path, and in Lines also by ID: a reference to one is not a missing note.
-  const carriers = new Set<string>(), ruleNotes: Record<string, number> = Object.create(null);
-  for (const r of rows) { const e = relationshipRule(r, d); if (e) { carriers.add(r.path); if (!d.display.reifiedAsNodes) carriers.add(rowIds[allPaths.get(r.path)!]!); ruleNotes[e.name] = (ruleNotes[e.name] ?? 0) + 1; } }
-  const nodes = rows.filter(r => d.display.reifiedAsNodes || !carriers.has(r.path));
-  const paths = nodes.map(r => r.path), nodeIndex = new Map(paths.map((x, i) => [x, i]));
-  const references = new Map<string, number>(), identities: string[] = [];
-  nodes.forEach((r, i) => {
-    const declared = d.identity.map(k => r.properties[k.key]).find(v => scalar(v) && v !== null && String(v).length > 0);
-    const id = declared === undefined ? r.path : String(declared);
-    if (references.has(id)) throw new Error(`Ambiguous declared identity: ${id}`);
-    references.set(id, i); identities.push(id);
-  });
-  // Path fallback is always available, but it must never silently shadow a declared identity.
-  paths.forEach((path, i) => { if (references.has(path) && references.get(path) !== i) throw new Error(`Identity conflicts with path: ${path}`); references.set(path, i); });
-  const src: number[] = [], dst: number[] = [], typ: string[] = [], carrier: number[] = [], tint: number[] = [], rule: number[] = [];
-  let ri = 0;
-  let unresolved = 0;
-  const edge = (a: number | undefined, b: number | undefined, t: string, c: number, h = 0) => {
-    if (a === undefined || b === undefined) { unresolved++; return; }
-    src.push(a); dst.push(b); typ.push(t); carrier.push(c); tint.push(h); rule.push(ri);
-  };
-  for (const r of rows) for (const [i, e] of d.edges.entries()) {
-    ri = i;
-    if (e.kind === 'reified' && has(r, e.sourceProperty) && has(r, e.targetProperty)) {
-      const types = e.typeProperty ? values(r.properties[e.typeProperty]) : [];
-      const t = types[0] ?? e.type ?? e.name;
-      for (const a of values(r.properties[e.sourceProperty])) for (const b of values(r.properties[e.targetProperty])) {
-        const s = references.get(a), tnode = references.get(b);
-        if (s === undefined || tnode === undefined) { unresolved++; miss(e.name, r.path, ...(s === undefined ? [a] : []), ...(tnode === undefined ? [b] : [])); continue; }
-        tally(e.name).drawn++;
-        const h = +!!e.highlight;
-        if (d.display.reifiedAsNodes) { edge(s, nodeIndex.get(r.path), t, rowIndex.get(r.path)!, h); edge(nodeIndex.get(r.path), tnode, t, rowIndex.get(r.path)!, h); }
-        else edge(s, tnode, t, rowIndex.get(r.path)!, h);
-      }
-    } else if (e.kind !== 'reified' && !nodeIndex.has(r.path)) { if (own(r, e)) tally(e.name).lines += own(r, e); }
-    else if (e.kind === 'inline') {
-      for (const ref of values(r.properties[e.key])) { const t = references.get(ref); if (t === undefined) miss(e.name, r.path, ref); else tally(e.name).drawn++; edge(nodeIndex.get(r.path), t, e.type, NONE); }
-    } else if (e.kind === 'producer') {
-      for (const ref of [...(r.links?.[e.producer] ?? [])].sort(compare)) { const t = nodeIndex.get(ref); if (t === undefined) miss(e.name, r.path, ref); else tally(e.name).drawn++; edge(nodeIndex.get(r.path), t, e.type, NONE); }
+  if (quarantined.length) for (let i = 0; i < nIn; i++) if (excluded[i]) {
+    const r = sorted[i]!;
+    for (let j = 0; j < d.edges.length; j++) { const e = d.edges[j]!; if (e.kind !== 'reified' || has(r, e.sourceProperty) && has(r, e.targetProperty)) tally(e.name).excluded += own(r, e); }
+  }
+  const nRows = rows.length, carriers = new Set<string>(), ruleNotes: Record<string, number> = Object.create(null);
+  const reifiedAsNodes = d.display.reifiedAsNodes, rowToNode = new Int32Array(nRows).fill(-1);
+  const nodes: FactRow[] = [], paths: string[] = [], identities: string[] = [], carrierPaths = new Array<string>(nRows);
+  const references = new Map<string, number>(), nodeIndex = d.edges.some(e => e.kind === 'producer') ? new Map<string, number>() : undefined, carrierNodesArr: number[] = [];
+  for (let i = 0; i < nRows; i++) {
+    const r = rows[i]!, e = relationshipRule(r, d); carrierPaths[i] = r.path;
+    if (e) { carriers.add(r.path); if (!reifiedAsNodes) carriers.add(keptIds[i]!); ruleNotes[e.name] = (ruleNotes[e.name] ?? 0) + 1; }
+    if (reifiedAsNodes || !e) {
+      const ni = nodes.length, id = keptIds[i]!;
+      rowToNode[i] = ni; nodes.push(r); paths.push(r.path);
+      if (references.has(id)) fail(`Ambiguous declared identity: ${id}`);
+      references.set(id, ni); identities.push(id);
+      if (nodeIndex) nodeIndex.set(r.path, ni);
+      carrierNodesArr.push(e ? i + 1 : 0);
     }
   }
-  const offsets = new Uint32Array(nodes.length + 1);
-  for (let i = 0; i < src.length; i++) { offsets[src[i]! + 1]!++; offsets[dst[i]! + 1]!++; }
-  for (let i = 1; i < offsets.length; i++) offsets[i]! += offsets[i - 1]!;
-  const cursor = offsets.slice(), targets = new Uint32Array(src.length * 2);
-  for (let i = 0; i < src.length; i++) { targets[cursor[src[i]!]!++] = dst[i]!; targets[cursor[dst[i]!]!++] = src[i]!; }
+  const miss = (rule: string, from: string, ...refs: string[]) => { const t = tally(rule); if (refs.some(r => gone.has(r))) t.excluded++; else if (refs.some(r => carriers.has(r))) t.lines++; else { t.missing++; if (missed.length < 100) missed.push([rule, from, refs.join(', ')]); } };
+  // Path fallback is always available, but it must never silently shadow a declared identity.
+  for (let i = 0; i < paths.length; i++) {
+    const path = paths[i]!;
+    const existing = references.get(path);
+    if (existing !== undefined && existing !== i) fail(`Identity conflicts with path: ${path}`);
+    references.set(path, i);
+  }
+  const src: number[] = [], dst: number[] = [], rawType: number[] = [], carrier: number[] = [], tint: number[] = [], rule: number[] = [];
+  const typeDict: string[] = [], typeMap = new Map<string, number>();
+  const internType = (t: string) => { let id = typeMap.get(t); if (id === undefined) { id = typeDict.length; typeDict.push(t); typeMap.set(t, id); } return id; };
+  let ri = 0, unresolved = 0, anyTint = false;
+  const pushEdge = (a: number, b: number, ti: number, c: number, h: number) => {
+    src.push(a); dst.push(b); rawType.push(ti); carrier.push(c); tint.push(h); rule.push(ri); if (h) anyTint = true;
+  };
+  for (let rIdx = 0; rIdx < nRows; rIdx++) {
+    const r = rows[rIdx]!, selfNode = rowToNode[rIdx]!;
+    for (let i = 0; i < d.edges.length; i++) {
+      const e = d.edges[i]!; ri = i;
+      if (e.kind === 'reified') {
+        if (!has(r, e.sourceProperty) || !has(r, e.targetProperty)) continue;
+        const tv = e.typeProperty ? r.properties[e.typeProperty] : undefined;
+        const ti = internType(typeof tv === 'string' ? tv : (tv !== undefined ? values(tv)[0] : undefined) ?? e.type ?? e.name), h = +!!e.highlight;
+        const emit = (a: string, b: string) => {
+          const s = references.get(a), tn = references.get(b);
+          if (s === undefined || tn === undefined) { unresolved++; miss(e.name, r.path, ...(s === undefined ? [a] : []), ...(tn === undefined ? [b] : [])); return; }
+          tally(e.name).drawn++;
+          if (reifiedAsNodes) { if (selfNode < 0) unresolved += 2; else { pushEdge(s, selfNode, ti, rIdx, h); pushEdge(selfNode, tn, ti, rIdx, h); } }
+          else pushEdge(s, tn, ti, rIdx, h);
+        };
+        const sv = r.properties[e.sourceProperty], tv2 = r.properties[e.targetProperty];
+        if (typeof sv === 'string' && typeof tv2 === 'string') emit(sv, tv2);
+        else for (const a of values(sv)) for (const b of values(tv2)) emit(a, b);
+      } else if (selfNode < 0) {
+        const nOwn = own(r, e); if (nOwn) tally(e.name).lines += nOwn;
+      } else {
+        const map = e.kind === 'inline' ? references : nodeIndex!;
+        const ti = internType(e.type);
+        const emit = (ref: string) => { const t = map.get(ref); if (t === undefined) { unresolved++; miss(e.name, r.path, ref); } else { tally(e.name).drawn++; pushEdge(selfNode, t, ti, NONE, 0); } };
+        if (e.kind === 'inline') {
+          const iv = r.properties[e.key];
+          if (typeof iv === 'string') emit(iv); else if (iv != null) for (const ref of values(iv)) emit(ref);
+        } else {
+          const links = r.links?.[e.producer];
+          if (!links?.length) continue;
+          const ordered = links.length > 1 && links.some((x, k) => k > 0 && links[k - 1]! > x) ? [...links].sort(compare) : links;
+          for (const ref of ordered) emit(ref);
+        }
+      }
+    }
+  }
+  const nNodes = nodes.length, nEdges = src.length;
+  const offsets = new Uint32Array(nNodes + 1);
+  for (let i = 0; i < nEdges; i++) { offsets[src[i]! + 1]!++; offsets[dst[i]! + 1]!++; }
+  for (let i = 1; i <= nNodes; i++) offsets[i]! += offsets[i - 1]!;
+  const cursor = offsets.slice(), targets = new Uint32Array(nEdges * 2);
+  for (let i = 0; i < nEdges; i++) { const a = src[i]!, b = dst[i]!; targets[cursor[a]!++] = b; targets[cursor[b]!++] = a; }
   const keys = new Set([...d.columns, ...d.groups.flatMap(g => declaredGroupColumn(g) ?? []), ...d.colors.flatMap(c => predicateColumn(c.predicate) ?? [])]);
   const columns: Record<string, DictionaryColumn> = Object.create(null);
-  for (const key of keys) columns[key] = column(nodes.map(r => canonical(r.properties[key])));
+  for (const key of keys) columns[key] = propertyColumn(nodes, key);
   const folders = new Map<string, [number, number]>();
-  paths.forEach((path, i) => {
-    const parts = path.split('/'); parts.pop();
-    for (let depth = 0; depth <= parts.length; depth++) {
-      const key = parts.slice(0, depth).join('/'), old = folders.get(key);
-      if (old) old[1] = i + 1; else folders.set(key, [i, i + 1]);
+  if (nNodes) folders.set('', [0, nNodes]);
+  let lastDir = '';
+  const activeRanges: [number, number][] = [];
+  for (let i = 0; i < nNodes; i++) {
+    const path = paths[i]!, slash = path.lastIndexOf('/');
+    if (slash <= 0) { lastDir = ''; activeRanges.length = 0; continue; }
+    if (slash === lastDir.length && path.startsWith(lastDir)) {
+      for (let k = 0; k < activeRanges.length; k++) activeRanges[k]![1] = i + 1;
+    } else {
+      lastDir = path.slice(0, slash); activeRanges.length = 0;
+      let pos = 0;
+      for (;;) {
+        const next = lastDir.indexOf('/', pos);
+        const dir = next < 0 ? lastDir : lastDir.slice(0, next);
+        let entry = folders.get(dir);
+        if (entry) entry[1] = i + 1; else folders.set(dir, entry = [i, i + 1]);
+        activeRanges.push(entry);
+        if (next < 0) break;
+        pos = next + 1;
+      }
     }
-  });
+  }
   const groups = d.groups.map(g => {
-    if (g.from === 'expr') return expressionGroup({ paths, identities, columns, offsets, folders } as Projection, lowerGroup(g));
     // Already canonicalised and interned above; preserve independent mutable column ownership.
     if (g.from === 'key') { const c = columns[g.key]!; return { values: c.values.slice(), codes: c.codes.slice(), encoded: true }; }
-    if (g.from === 'folder') return { ...column(nodes.map(r => folderGroup(r.path, g.depth, g.prefix))), encoded: false };
+    if (g.from === 'folder') return { ...folderColumn(paths, g.depth, g.prefix), encoded: false };
     return expressionGroup({ paths, identities, columns, offsets, folders } as Projection, lowerGroup(g));
   });
-  const tc = column(typ), key = d.hierarchy?.parentProperty;
+  const tc = remapDictionary(typeDict, new Uint32Array(rawType)), key = d.hierarchy?.parentProperty;
   let up: Projection['up'];
   if (key) {
-    const lists = nodes.map((r, i) => [...new Set(values(r.properties[key]).map(v => references.get(v)!).filter(t => t !== undefined && t !== i))]), offsets = new Uint32Array(nodes.length + 1);
-    lists.forEach((l, i) => { offsets[i + 1] = offsets[i]! + l.length; });
-    up = { offsets, targets: Uint32Array.from(lists.flat()) };
+    const upOffsets = new Uint32Array(nNodes + 1), upTargets: number[] = [];
+    for (let i = 0; i < nNodes; i++) {
+      const pv = nodes[i]!.properties[key];
+      if (typeof pv === 'string') {
+        const t = references.get(pv);
+        if (t !== undefined && t !== i) upTargets.push(t);
+      } else if (pv !== undefined && pv !== null) {
+        const start = upTargets.length;
+        for (const ref of values(pv)) {
+          const t = references.get(ref);
+          if (t !== undefined && t !== i && !upTargets.includes(t, start)) upTargets.push(t);
+        }
+      }
+      upOffsets[i + 1] = upTargets.length;
+    }
+    up = { offsets: upOffsets, targets: new Uint32Array(upTargets) };
   }
   const ik = d.interest?.property;
-  return { up, interest: ik === undefined ? undefined : interestColumn(nodes.map(r => r.properties[ik])), tint: tint.some(Boolean) ? Uint8Array.from(tint) : undefined, paths, identities, carrierPaths: rows.map(r => r.path), offsets, targets,
-    source: Uint32Array.from(src), target: Uint32Array.from(dst), type: tc.codes, carrier: Uint32Array.from(carrier), rule: Uint32Array.from(rule), carrierNodes: Uint32Array.from(nodes, r => carriers.has(r.path) ? rowIndex.get(r.path)! + 1 : 0), types: tc.values,
+  return { up, interest: ik === undefined ? undefined : interestColumn(nodes.map(r => r.properties[ik])), tint: anyTint ? new Uint8Array(tint) : undefined, paths, identities, carrierPaths, offsets, targets,
+    source: new Uint32Array(src), target: new Uint32Array(dst), type: tc.codes, carrier: new Uint32Array(carrier), rule: new Uint32Array(rule), carrierNodes: new Uint32Array(carrierNodesArr), types: tc.values,
     columns, groups, folders, unresolved, quarantined, dropped, missed, ruleNotes };
 }
 /** Rank-normalise finite numbers to [0, 1] (scale-free, outlier-proof); anything else is NaN. */
 export function interestColumn(values: readonly unknown[]): Float32Array {
-  const out = new Float32Array(values.length).fill(NaN), at = values.flatMap((v, i) => typeof v === 'number' && Number.isFinite(v) ? [i] : []);
+  const out = new Float32Array(values.length).fill(NaN), at: number[] = [];
+  for (let i = 0; i < values.length; i++) { const v = values[i]; if (typeof v === 'number' && Number.isFinite(v)) at.push(i); }
   at.sort((a, b) => (values[a] as number) - (values[b] as number) || a - b);
   for (let i = 0; i < at.length;) {
     let j = i; while (j + 1 < at.length && values[at[j + 1]!] === values[at[i]!]) j++;
@@ -194,9 +284,18 @@ export function storageBytes(p: Projection): number {
   return [p.offsets, p.targets, p.source, p.target, p.type, p.carrier, ...Object.values(p.columns).map(c => c.codes), ...p.groups.map(g => g.codes)].reduce((n, a) => n + a.byteLength, 0);
 }
 
-function folderGroup(path: string, depth: number, prefix?: import('./declaration').FolderPath): string {
-  const parent = path.slice(0, Math.max(0, path.lastIndexOf('/'))), base = prefix === undefined ? '' : folderPath(prefix);
-  if (base && parent !== base && !parent.startsWith(base + '/')) return '(outside prefix)';
-  const relative = base ? parent.slice(base.length).replace(/^\//, '') : parent;
-  return relative.split('/').filter(Boolean).slice(0, depth).join('/') || '(root)';
+export function folderColumn(paths: readonly string[], depth: number, prefix?: import('./declaration').FolderPath): DictionaryColumn {
+  const base = prefix === undefined ? '' : folderPath(prefix), baseSlash = base ? base + '/' : '';
+  const n = paths.length, codes = new Uint32Array(n), dict: string[] = [], map = new Map<string, number>();
+  let lastParent: string | undefined, lastCode = 0;
+  for (let i = 0; i < n; i++) {
+    const path = paths[i]!, slash = path.lastIndexOf('/'), parent = slash > 0 ? path.slice(0, slash) : '';
+    if (parent === lastParent) { codes[i] = lastCode; continue; }
+    lastParent = parent;
+    const label = base && parent !== base && !parent.startsWith(baseSlash) ? '(outside prefix)' : (base ? parent.slice(base.length).replace(/^\//, '') : parent).split('/').filter(Boolean).slice(0, depth).join('/') || '(root)';
+    let code = map.get(label);
+    if (code === undefined) { code = dict.length; dict.push(label); map.set(label, code); }
+    codes[i] = lastCode = code;
+  }
+  return remapDictionary(dict, codes);
 }

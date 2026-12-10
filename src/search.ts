@@ -49,7 +49,9 @@ export class Omnibox {
   /** Pending mask adoption, or false after a failed adoption until the next edit. */
   private filterReady?: Promise<boolean | undefined> | false;
   private restoreInput?: () => void;
-  constructor(private host: RendererControls, parent: HTMLElement, private findSource: SearchSource, toolbar?: HTMLInputElement) {
+  #host: RendererControls;
+  constructor(host: RendererControls, parent: HTMLElement, private findSource: SearchSource, toolbar?: HTMLInputElement) {
+    this.#host = host;
     const make = <T extends HTMLElement>(tag: string, cls: string, into: HTMLElement) => into.appendChild(Object.assign(document.createElement(tag), { className: cls })) as T;
     const root = this.findBox = make('div', 'graph-ng-find', toolbar?.parentElement ?? parent); root.hidden = true;
     const attrs = { role: 'combobox', 'aria-autocomplete': 'list', 'aria-expanded': 'false', 'aria-controls': this.findId };
@@ -111,7 +113,7 @@ export class Omnibox {
   }
   findClose(refocus = true) {
     this.findBox.hidden = true; this.findReset();
-    if (refocus && !this.restoreInput && this.host.live) this.host.focusCanvas();
+    if (refocus && !this.restoreInput && this.#host.live) this.#host.focusCanvas();
   }
   dispose() {
     this.findClose(false);
@@ -123,7 +125,7 @@ export class Omnibox {
   /** Rank the notes the view can open for the box's query; a newer search or close wins. */
   async findSearch() {
     clearTimeout(this.findTimer);
-    const token = ++this.findToken, query = normal(this.findInput.value), h = this.host;
+    const token = ++this.findToken, query = normal(this.findInput.value), h = this.#host;
     const ready = this.filterReady === undefined || await this.filterReady;
     if (token !== this.findToken || ready === undefined) return;
     const p = this.findSource.projection();
@@ -152,7 +154,7 @@ export class Omnibox {
     this.findHits.forEach((node, i) => {
       const row = option(i, e => void this.findGo(i, e.altKey)), path = renderPath(p, node);
       const span = (cls: string, text: string) => { row.appendChild(Object.assign(document.createElement('span'), { className: cls, textContent: text })); };
-      span('graph-ng-find-name', path.slice(path.lastIndexOf('/') + 1).replace(/\.md$/i, '')); span('graph-ng-find-group', this.host.groupLabel?.(node) ?? 'Ungrouped'); span('graph-ng-find-path', path);
+      span('graph-ng-find-name', path.slice(path.lastIndexOf('/') + 1).replace(/\.md$/i, '')); span('graph-ng-find-group', this.#host.groupLabel?.(node) ?? 'Ungrouped'); span('graph-ng-find-path', path);
     });
     if (this.restoreInput && this.ranked && total !== undefined) {
       this.matchCount = plural(total, 'matching note');
@@ -163,7 +165,7 @@ export class Omnibox {
   }
   /** Ring the row's note where it is; the camera stays put. */
   findPreview(i: number) {
-    const node = this.findHits[i], h = this.host;
+    const node = this.findHits[i], h = this.#host;
     this.findActive = i; this.findInput.setAttribute('aria-activedescendant', `${this.findId}-${i}`);
     [...this.findList.children].forEach((row, j) => row.setAttribute('aria-selected', String(j === i)));
     (this.findList.children[i] as HTMLElement | undefined)?.scrollIntoView?.({ block: 'nearest' });
@@ -177,14 +179,14 @@ export class Omnibox {
     const query = normal(this.findInput.value);
     if (i === undefined && query !== this.ranked) { await this.findSearch(); if (query !== this.ranked) return; }
     if (this.restoreInput && this.findActive === this.findHits.length && i === undefined && this.findOpen) return this.applyFilter();
-    const node = this.findHits[Math.max(0, i ?? this.findActive)]; if (node === undefined || !this.findOpen || !this.host.live) return;
-    if (!this.host.openable(node)) { if (this.restoreInput) this.syncJumpReady(); return; }
-    const from = this.host.selected; this.findClose();
-    if (!this.restoreInput && path && from >= 0 && from !== node) this.host.findPath(from, node); else this.host.flyToNote(node);
+    const node = this.findHits[Math.max(0, i ?? this.findActive)]; if (node === undefined || !this.findOpen || !this.#host.live) return;
+    if (!this.#host.openable(node)) { if (this.restoreInput) this.syncJumpReady(); return; }
+    const from = this.#host.selected; this.findClose();
+    if (!this.restoreInput && path && from >= 0 && from !== node) this.#host.findPath(from, node); else this.#host.flyToNote(node);
   }
   syncJumpReady() {
     if (!this.findOpen || !this.findHits.length) return;
-    const busy = !this.host.openable(this.findHits[0]!);
+    const busy = !this.#host.openable(this.findHits[0]!);
     workingText(this.findStatus, busy ? 'Arranging. Jump available when ready.' : this.matchCount, busy);
     this.findPreview(this.findActive);
   }

@@ -166,5 +166,5 @@ export class Minimap {
     ctx.clearRect(0, 0, MINIMAP_W, MINIMAP_H); ctx.putImageData(image, 0, 0);
     ctx.globalCompositeOperation = 'source-in'; ctx.fillStyle = s.ink; ctx.fillRect(0, 0, MINIMAP_W, MINIMAP_H); ctx.globalCompositeOperation = 'source-over';
   }
-  dispose() { clearTimeout(this.miniTimer); this.root.removeEventListener('keydown', this.miniKey); this.root.remove(); }
+  dispose() { clearTimeout(this.miniTimer); this.root.removeEventListener('keydown', this.miniKey); this.miniCanvas.width = this.miniCanvas.height = this.densityCanvas.width = this.densityCanvas.height = 0; this.miniLast = undefined; this.miniDrawn = this.miniBuilt = this.miniWanted = []; this.root.remove(); }
 }

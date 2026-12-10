@@ -17,14 +17,14 @@ const views = new WeakMap<RendererControls, Gestures>();
 /** Per-view context menu and touch long-press. Hover is only a light preview (ring and name);
  * the graduated highlight follows the selection, so hover needs no timer or override. */
 export class Gestures {
-  private press?: ReturnType<typeof setTimeout>;
+  #press?: ReturnType<typeof setTimeout>;
   private opened = -Infinity;
   private menuToken = 0;
   constructor(readonly host: RendererControls, readonly registry: ActionRegistry) { views.set(host, this); }
   static of(host: RendererControls) { return views.get(host); }
   /** Start a touch long-press; `fire` runs unless `unpress` comes first (move, pinch, lift). */
-  hold(fire: () => void) { this.unpress(); this.press = setTimeout(() => { this.press = undefined; fire(); }, PRESS_MS); }
-  unpress() { clearTimeout(this.press); this.press = undefined; }
+  hold(fire: () => void) { this.unpress(); this.#press = setTimeout(() => { this.#press = undefined; fire(); }, PRESS_MS); }
+  unpress() { clearTimeout(this.#press); this.#press = undefined; }
   /** Open the menu for a note, a relationship or (both -1) the empty canvas, at client coordinates. */
   open(node: number, edge: number, x: number, y: number) {
     const now = performance.now(), h = this.host; if (now - this.opened < REOPEN_MS) return; this.opened = now; const token = ++this.menuToken, visible = h.visible;

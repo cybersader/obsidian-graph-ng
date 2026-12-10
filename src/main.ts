@@ -1,3 +1,5 @@
+const nowMs = () => performance.now();
+import { fail as die } from "./core/declaration";
 import { latestWork, waitForView, type WorkQueue } from './adapter/latest-work';
 import type { EngineStatus } from './layout-engine-policy';
 import { devicePerformance, performanceRecords, type PerformanceRecord } from './performance';
@@ -24,7 +26,8 @@ import { categorical, NEUTRAL_GROUPS } from './render-effects';
 import { readTheme } from './render-theme';
 import { renderPath, type RenderProjection } from './render-projection';
 import { carrierIndexer, indexCarriers, type GroupProjection } from './core/group-projection';
-import { BinaryLayoutStore, type BinaryGeneration } from './core/binary-layout';
+import type { BinaryGeneration } from './core/binary-layout';
+import { BinaryLayoutStore } from './binary-layout-store';
 import { yieldTask, sliced } from './core/scheduler';
 import { WorkerPipeline, layoutProducer, currentDetailGeneration, type PreviewDemand, type ProjectResult, type DetailResult, type LayoutResult, type ViewResult } from './pipeline';
 import { groupPages, page } from './core/group-page';
@@ -35,7 +38,7 @@ import { searchable, bindToolbar } from './search';
 import { DetailRenderer, GroupRenderer, gpuStatus, type Renderer, type RenderView } from './renderer';
 declare const __LAYOUT_WORKER_SOURCE__: string;
 /** One message/check serves each boundary without dropping phase information. */
-function requireLayout(current: () => boolean, phase = '') { if (!current()) throw new Error(`Layout generation changed${phase}`); }
+function requireLayout(current: () => boolean, phase = '') { if (!current()) die(`Layout generation changed${phase}`); }
 function cleanupFailure(error: unknown, phase: string, cleanup: unknown) { return new Error(`${error}; ${phase} failed: ${cleanup}. Saved-state recovery uncertain; retry saving before closing.`); }
 const physicsKey = (s: Settings) => canonical([s.layoutEngine, s.layout]);
 const VIEW = 'graph-ng', LAYOUT_FAILED = 'Layout update failed', QUICK_DRAFT = 'Quick start draft';
@@ -78,7 +81,8 @@ export default class GraphPlugin extends Plugin {
     const timing = progress ? undefined : status?.timing;
     if (timing || status?.evictBucket !== undefined) this.deviceStore?.rememberLayout(this.manifest?.version ?? '', timing, status?.evictBucket);
   }
-  refreshPerformance() { for (const leaf of this.app.workspace.getLeavesOfType(VIEW)) (leaf.view as GraphView).performanceChanged(); }
+  private graphLeaves() { return this.app.workspace.getLeavesOfType(VIEW); }
+  refreshPerformance() { for (const leaf of this.graphLeaves()) (leaf.view as GraphView).performanceChanged(); }
   recordPerformance(sample: Partial<PerformanceRecord>) {
     try {
       const heap = (performance as Performance & { memory?: { usedJSHeapSize: number } }).memory?.usedJSHeapSize;
@@ -113,9 +117,9 @@ export default class GraphPlugin extends Plugin {
   get sourceIdentity() { return this.viewIdentity; }
   // Future host adapter supplies an opaque member/view tag, never an inferred plugin identity.
   async setSourceIdentity(identity: string) {
-    if (!identity || identity.length > 512) throw new Error('Invalid source view identity');
+    if (!identity || identity.length > 512) die('Invalid source view identity');
     if (identity === this.viewIdentity) return;
-    for (const leaf of this.app.workspace.getLeavesOfType(VIEW)) (leaf.view as GraphView).invalidateSource();
+    for (const leaf of this.graphLeaves()) (leaf.view as GraphView).invalidateSource();
     this.adapter.invalidate();
     await this.serialize(async () => { await this.factStore?.clear(); await this.store.discard(); this.generations = Object.create(null); this.viewIdentity = identity; this.viewNamespace = identity === 'local' ? 'local' : await digest({ identity }); this.ingestedHash = ''; this.adapter.invalidate(); this.adapter.attachFactCache(this.factStore, `${this.deviceNamespace}/${this.manifest.version}/${identity}`); this.resetStore(); }); this.notify();
   }
@@ -133,7 +137,7 @@ export default class GraphPlugin extends Plugin {
       restart: () => new Worker(url), maxRestarts: () => this.settings.workerRestarts,
       onRestart: () => {
         this.ingestedHash = ''; this.adapter?.invalidate();
-        for (const leaf of this.app.workspace.getLeavesOfType(VIEW)) (leaf.view as GraphView).invalidateSource();
+        for (const leaf of this.graphLeaves()) (leaf.view as GraphView).invalidateSource();
         new Notice('Graph NG worker restarted; rebuilding from available properties.');
         this.notify();
       },
@@ -167,7 +171,7 @@ export default class GraphPlugin extends Plugin {
     let queued: WorkQueue['next'], flight: AbortController | undefined, retrying: PropertySource | undefined;
     const unlink = () => { if (queue.next === queued) queue.next = undefined; queued = undefined; };
     const views = (visit: (view: GraphView) => void) => {
-      for (const leaf of this.app.workspace.getLeavesOfType(VIEW)) if (!leaf.isDeferred && leaf.view instanceof GraphView) visit(leaf.view);
+      for (const leaf of this.graphLeaves()) if (!leaf.isDeferred && leaf.view instanceof GraphView) visit(leaf.view);
     };
     const promote = () => views(view => view.promoteProperties());
     let loadStatus = '', overdue = false;
@@ -263,7 +267,7 @@ export default class GraphPlugin extends Plugin {
   }
   resetAdapter() {
     const previous = this.adapter, onInventoryChange = previous?.onInventoryChange;
-    if (previous) { previous.onInventoryChange = undefined; previous.invalidate(); previous.index.dispose(); }
+    if (previous) { previous.onInventoryChange = undefined; previous.dispose(); }
     this.adapter = new LocalAdapter(this.app, this, this.linkProducer, this.settings.debounceMs, () => this.notify(), true, this.settings.declaration, this.propertySource);
     this.adapter.attachFactCache(this.factStore, `${this.deviceNamespace}/${this.manifest.version}/${this.sourceIdentity}`);
     this.ingestedHash = ''; this.adapter.onInventoryChange = onInventoryChange; onInventoryChange?.();
@@ -276,7 +280,7 @@ export default class GraphPlugin extends Plugin {
     return Promise.all([...this.listeners].map(fn => { const work = fn(fullPass); return signal && work ? waitForView(work, signal) : work; }));
   }
   async open() {
-    let leaf = this.app.workspace.getLeavesOfType(VIEW)[0];
+    let leaf = this.graphLeaves()[0];
     if (!leaf) { leaf = this.app.workspace.getLeaf('tab'); await leaf.setViewState({ type: VIEW, active: true }); }
     await this.app.workspace.revealLeaf(leaf);
   }
@@ -314,14 +318,14 @@ export default class GraphPlugin extends Plugin {
    *  live; a live edit made during the save wins and is then persisted, never overwritten by the stale suggestion. */
   private commitCandidate(label: string, build: () => Settings, assign: (next: Settings, was: Settings) => number, current: () => boolean) {
     this.writes = this.writes.catch(() => {}).then(async () => {
-      if (!current()) throw new Error(`${label} view changed`);
+      if (!current()) die(`${label} view changed`);
       const was = structuredClone(this.settings);
       try {
         await this.saveData({ settings: settingsForSave(build()) });
-        if (!current()) throw new Error(`${label} view changed during save`);
+        if (!current()) die(`${label} view changed during save`);
         if (assign(build(), was)) await this.saveData({ settings: settingsForSave(this.settings) });
       } catch (error) {
-        try { await this.saveData({ settings: settingsForSave(this.settings) }); } catch { throw new Error(`${label} save failed; restoring saved settings also failed; storage recovery uncertain`); }
+        try { await this.saveData({ settings: settingsForSave(this.settings) }); } catch { die(`${label} save failed; restoring saved settings also failed; storage recovery uncertain`); }
         throw error;
       }
     }); return this.writes;
@@ -349,13 +353,13 @@ export default class GraphPlugin extends Plugin {
     this.writes = this.writes.catch(() => {}).then(async () => {
       const before = this.settings.explore.savedViews;
       const target = before.find(v => v.name === name) ?? null;
-      if (canonical(target) !== canonical(expected)) throw new Error('Saved view changed. Review the name collision again.');
+      if (canonical(target) !== canonical(expected)) die('Saved view changed. Review the name collision again.');
       const next = before.flatMap(v => v.name === name ? saved ? [saved] : [] : [v]);
       if (saved && !target) next.push(saved);
       validateSaved(next);
       const original = canonical(before);
       const candidate = () => {
-        if (canonical(this.settings.explore.savedViews) !== original) throw new Error('Saved views changed during save. Review again.');
+        if (canonical(this.settings.explore.savedViews) !== original) die('Saved views changed during save. Review again.');
         return settingsForSave({ ...this.settings, explore: { ...this.settings.explore, savedViews: next } });
       };
       let stored = candidate();
@@ -364,11 +368,11 @@ export default class GraphPlugin extends Plugin {
         // Live sliders can change unrelated settings while the host write is pending.
         const latest = candidate();
         if (canonical(latest) !== canonical(stored)) { stored = latest; await this.saveData({ settings: stored }); }
-        if (canonical(candidate()) !== canonical(stored)) throw new Error('Settings changed during save. Retry explicitly.');
+        if (canonical(candidate()) !== canonical(stored)) die('Settings changed during save. Retry explicitly.');
         this.settings.explore.savedViews = next;
       } catch (error) {
         try { await this.saveData({ settings: settingsForSave(this.settings) }); }
-        catch { throw new Error('Save failed; stored settings could not be confirmed.'); }
+        catch { die('Save failed; stored settings could not be confirmed.'); }
         throw error;
       }
     });
@@ -470,7 +474,7 @@ export class GraphView extends ItemView {
   }
   private loading() { return this.layoutWorking || this.contentEl.dataset.state === 'building' ? { stage: this.statusMessage, ...this.readProgress } : undefined; }
   private progressAt = 0;
-  private progressText(text: string) { const now = performance.now(); if (now - (this.progressAt ?? 0) >= 100) { this.progressAt = now; this.statusText = text; } }
+  private progressText(text: string) { const now = nowMs(); if (now - (this.progressAt ?? 0) >= 100) { this.progressAt = now; this.statusText = text; } }
   updateHydrationStatus() { if (this.status && this.statusSummary) this.statusText = this.statusText; }
   private retryButton?: HTMLButtonElement;
   private placeRetry() {
@@ -642,7 +646,7 @@ export class GraphView extends ItemView {
         if (mode === 'workspace') return this.workspaceNotes();
         if (mode === 'groups') this.toGroups(); else if (mode !== this.contentEl.dataset.mode) return this.showDetails();
       },
-      previewSizing: values => { if (values && !this.detailRenderer) throw new Error('Open Notes first'); this.detailRenderer?.previewSizing(values); },
+      previewSizing: values => { if (values && !this.detailRenderer) die('Open Notes first'); this.detailRenderer?.previewSizing(values); },
       sizingReadout: () => this.detailRenderer?.sizingReadout() ?? 'Open Notes to inspect actual radii.',
       applySizing: async values => {
         const renderer = this.detailRenderer, projection = this.projection, scope = this.detailScope, view = this.view, revision = this.activeRevision;
@@ -681,14 +685,19 @@ export class GraphView extends ItemView {
     const stage = this.stage.getBoundingClientRect(), panel = tools.getBoundingClientRect();
     return panel.width > 0 ? Math.max(0, Math.min(stage.width, stage.right - panel.left)) : 0;
   }
-  invalidateSource() { this.membersReady = undefined; this.deferredLayout = undefined; this.explored = undefined; this.explorePanel?.render(); this.contributionPage.clear(); this.groupGeneration = -1; this.revision++; this.renderRevision++; this.provisional = true; if (this.contentEl) this.contentEl.dataset.verified = 'false'; this.renderer?.dispose(); this.renderer = undefined; this.projection = undefined; this.detailGeneration = -1; this.positions = undefined; this.groupGraph = undefined; this.stage?.empty(); this.panel?.empty(); }
+  private clearViewState() {
+    this.renderer = this.detailRenderer = this.projection = this.positions = this.visible = this.colors = this.detailScope = this.explored = this.groupGraph = this.carrierLookup = this.noteCount = this.statsCache = this.returnTo = this.pendingFocus = undefined;
+    this.stage?.empty(); this.panel?.empty();
+  }
+  invalidateSource() { this.membersReady = undefined; this.deferredLayout = undefined; this.explorePanel?.render(); this.contributionPage.clear(); this.groupGeneration = -1; this.revision++; this.renderRevision++; this.provisional = true; if (this.contentEl) this.contentEl.dataset.verified = 'false'; this.renderer?.dispose(); this.detailGeneration = -1; this.clearViewState(); }
   promoteProperties() {
     if (this.closed || this.plugin.settings.projectionFile || !this.groupGraph || this.detailGeneration !== this.activeRevision) return;
     this.provisional = !this.plugin.adapter.factsComplete(); this.contentEl.dataset.verified = String(!this.provisional);
     if (this.report) { this.report.provisional = this.provisional; this.report.linksPending = this.plugin.adapter.linksPending(); this.report.pendingProperties = this.plugin.adapter.pendingProperties(); }
     this.statusText = this.layoutWorking || this.contentEl.dataset.state === 'building' ? this.statusText : this.provisional ? pendingText(this.report) : this.idleLayoutText;
   }
-  async onClose() { this.membersReady = undefined; this.deferredLayout = undefined; this.plugin.pipeline?.stopLayout?.(this.activeRevision); this.explorePanel?.dispose(); this.contributionPage.clear(); this.closed = true; this.renderRevision++; this.revision++; this.renderer?.dispose(); this.unsubscribe?.(); }
+  private groupsCallback?: WorkerPipeline['onGroups'];
+  async onClose() { this.membersReady = undefined; this.deferredLayout = undefined; this.plugin.pipeline?.stopLayout?.(this.activeRevision); if (this.groupsCallback && this.plugin.pipeline?.onGroups === this.groupsCallback) this.plugin.pipeline.onGroups = undefined; this.groupsCallback = undefined; this.explorePanel?.dispose(); this.contributionPage.clear(); this.closed = true; this.renderRevision++; this.revision++; this.renderer?.dispose(); this.clearViewState(); this.unsubscribe?.(); }
   refresh(): Promise<void> {
     if (this.closed) return Promise.resolve();
     if (this.refreshing) {
@@ -709,10 +718,10 @@ export class GraphView extends ItemView {
     const rev = ++this.revision, revision = ++this.plugin.nextRevision; this.activeRevision = revision;
     const source = this.plugin.propertySource, propertyRevision = this.plugin.propertyRevision;
     const current = () => !this.closed && rev === this.revision && source === this.plugin.propertySource && propertyRevision === this.plugin.propertyRevision;
-    const settings = this.plugin.settings, start = performance.now();
+    const settings = this.plugin.settings, start = nowMs();
     // Member actions close over the previous dictionary. A scoped Notes open can retain them only until refresh.
     this.clearMemberRows();
-    this.carrierLookup = undefined; this.renderRevision++; this.provisional = true; this.contentEl.dataset.verified = 'false';
+    this.carrierLookup = undefined; this.noteCount = this.statsCache = this.returnTo = this.pendingFocus = undefined; this.renderRevision++; this.provisional = true; this.contentEl.dataset.verified = 'false';
     this.report = undefined; this.explored = undefined; this.positions = undefined; this.deferredLayout = undefined;
     delete this.contentEl.dataset.layoutMs; delete this.contentEl.dataset.cached;
     this.layoutSettled = true; this.budgetDraft = this.looksDone = this.layoutStopped = false; this.progressAt = 0; this.readProgress = undefined; this.contentEl.dataset.state = 'building'; this.statusText = 'Reading notes';
@@ -725,12 +734,12 @@ export class GraphView extends ItemView {
     };
     try {
       if (settings.projectionFile) {
-        const file = this.app.vault.getAbstractFileByPath(settings.projectionFile);
-        if (!(file instanceof TFile)) throw new Error(`Projection file not found: ${settings.projectionFile}`);
-        if (file.stat.size > settings.maxProjectionBytes) throw new Error('Projection byte limit exceeded');
+        const file = this.vaultFile(settings.projectionFile);
+        if (!(file instanceof TFile)) die(`Projection file not found: ${settings.projectionFile}`);
+        if (file.stat.size > settings.maxProjectionBytes) die('Projection byte limit exceeded');
         const text = await this.app.vault.read(file);
         const bytes = new TextEncoder().encode(text);
-        if (bytes.byteLength > settings.maxProjectionBytes) throw new Error('Projection byte limit exceeded');
+        if (bytes.byteLength > settings.maxProjectionBytes) die('Projection byte limit exceeded');
         const p = await this.plugin.pipeline.request<GroupProjection>(revision, { kind: 'external', bytes, maxBytes: settings.maxProjectionBytes, limits: { groups: settings.maxProjectionGroups, pairs: settings.maxProjectionPairs, carriers: settings.maxProjectionCarriers } });
         if (!current()) return;
         this.projection = undefined; this.positions = undefined; this.explored = undefined; this.outsideFolder = false; this.groupGraph = p; this.groupGeneration = revision; this.viewGeneration = -1; this.viewSource = 'external';
@@ -752,35 +761,38 @@ export class GraphView extends ItemView {
             if (cache?.groups && this.presentation !== 'nodes' && current() && !this.predicate && !(this.view && viewNarrows(this.view))) {
               this.projection = undefined; this.positions = undefined; this.groupGraph = this.localGroups(cache.groups, null); this.groupGeneration = -revision; this.viewGeneration = -1; this.viewSource = this.sourceKey(null); this.showGroups(true);
               this.statusText = 'Reading notes';
-              this.contentEl.dataset.cachedPaintMs = String(performance.now() - start); await yieldTask();
+              this.contentEl.dataset.cachedPaintMs = String(nowMs() - start); await yieldTask();
             }
           } catch { await this.plugin.store.quarantine(saved.meta); }
         }
       }
-      const reset = this.plugin.ingestedHash !== hashes.ingestHash, ingestStart = performance.now();
+      const reset = this.plugin.ingestedHash !== hashes.ingestHash, ingestStart = nowMs();
       for await (const batch of this.plugin.adapter.columns(reset, settings.ingest)) {
         if (!current()) return;
         await this.plugin.pipeline.request(revision, { kind: 'rows', ...batch });
         const c = this.plugin.adapter.coverage(); this.readProgress = { indexed: c.indexed, listed: c.listed };
         this.progressText('Reading notes');
       }
-      const ingestMs = performance.now() - ingestStart;
+      const ingestMs = nowMs() - ingestStart;
       this.plugin.ingestedHash = hashes.ingestHash;
-      this.plugin.pipeline.onGroups = event => {
+      const onGroups: typeof this.plugin.pipeline.onGroups = event => {
         if (event.revision !== revision || !current()) return;
-        const groupsAt = performance.now();
+        const groupsAt = nowMs();
         this.appliedView = config.view; this.groupGraph = this.localGroups(event.projection, config.view); this.groupGeneration = revision; this.viewGeneration = event.view; this.viewSource = configuredSource; if (this.presentation !== 'nodes') this.showGroups(true); settled();
-        const painted = performance.now(), firstGroupMs = painted - start;
+        const painted = nowMs(), firstGroupMs = painted - start;
         this.startupTrace.push({ revision, start, groupsAt, drawMs: painted - groupsAt, firstGroupMs }); if (this.startupTrace.length > 16) this.startupTrace.shift();
         // A queued metadata refresh must not relabel its later paint as cold startup.
         this.contentEl.dataset.firstGroupMs ??= String(firstGroupMs);
         this.contentEl.dataset.refreshGroupMs = String(firstGroupMs);
       };
+      this.groupsCallback = onGroups; this.plugin.pipeline.onGroups = onGroups;
       this.statusText = 'Preparing graph';
-      const projectStart = performance.now(), complete = this.plugin.adapter.factsComplete(); this.provisional = !complete;
-      const result = await this.plugin.pipeline.request<ProjectResult>(revision, { kind: 'project', complete: !this.provisional });
+      const projectStart = nowMs(), complete = this.plugin.adapter.factsComplete(); this.provisional = !complete;
+      let result: ProjectResult;
+      try { result = await this.plugin.pipeline.request<ProjectResult>(revision, { kind: 'project', complete: !this.provisional }); }
+      finally { if (this.plugin.pipeline.onGroups === onGroups) this.plugin.pipeline.onGroups = undefined; if (this.groupsCallback === onGroups) this.groupsCallback = undefined; }
       if (!current()) return;
-      const projectMs = performance.now() - projectStart;
+      const projectMs = nowMs() - projectStart;
       if (result.invalidSaved) await this.plugin.store.quarantine(result.invalidSaved);
       const coverage = this.plugin.adapter.coverage(); this.provisional = !this.plugin.adapter.factsComplete();
       this.contentEl.dataset.verified = String(!this.provisional);
@@ -801,14 +813,14 @@ export class GraphView extends ItemView {
       if (this.presentation === 'nodes' || result.exactSaved) await arrange();
       else {
         // Release the serialized refresh and worker slot. Resume only this projection on demand.
-        const readyAt = performance.now();
+        const readyAt = nowMs();
         this.deferredLayout = async values => {
           if (values) return this.plugin.commitLayout(values, current, next => { this.fullColdPass = physicsKey(next); });
           if (!current()) return;
           // Worker ownership, layout options and cache eligibility belong to this projection.
           const optionsChanged = settings !== this.plugin.settings || config.layout !== settings.layout || config.layoutEngine !== settings.layoutEngine;
           if (this.plugin.nextRevision !== revision || optionsChanged || complete !== this.plugin.adapter.factsComplete()) return this.refreshOnce();
-          try { await arrange(start + (performance.now() - readyAt)); }
+          try { await arrange(start + (nowMs() - readyAt)); }
           catch (error) { fail(error); }
         };
         this.contentEl.dataset.state = 'ready'; this.statusText = this.provisional ? pendingText(report) : '';
@@ -853,10 +865,15 @@ export class GraphView extends ItemView {
         this.detailFallback ||= `Layout preview unavailable: ${String(error)}. Showing Groups.`;
         this.showGroups(true); this.statusText = this.statusText;
       };
+      if (this.presentation === 'nodes' && this.gpu?.reason === 'Not probed') {
+        const probed = await this.plugin.pipeline.request<typeof this.gpu | undefined>(revision, { kind: 'gpu' }).catch(() => undefined);
+        if (!current()) return;
+        if (probed) this.gpu = probed;
+      }
       preview = new LayoutPreview(async (positions, active) => {
         if (this.gpu.reason === 'Not probed') this.gpu = gpuStatus();
-        const previous = this.renderer instanceof DetailRenderer ? this.renderer : undefined;
-        this.renderer?.dispose(); this.stage.empty(); this.contentEl.dataset.mode = 'nodes-building';
+        const previous = this.renderer instanceof DetailRenderer ? this.renderer.cameraSnapshot() : undefined;
+        this.renderer?.dispose(); this.detailRenderer = undefined; this.stage.empty(); this.contentEl.dataset.mode = 'nodes-building';
         return this.createNotesRenderer(positions, true, active, () => fallback(this.gpu.reason), renderer => {
           if (previous) renderer.adoptCamera(previous);
           this.renderer = renderer; this.layoutLabel(true);
@@ -891,13 +908,13 @@ export class GraphView extends ItemView {
       this.acceptPositions(layout); this.fullColdPass = undefined; this.explorePanel?.render();
       this.cacheTrace.push({ expected: result.meta.key, stored: layout.stored, nodes: result.nodes, ...coverage, valid: layout.cached }); if (this.cacheTrace.length > 16) this.cacheTrace.shift();
       report.engineStatus = layout.engineStatus; this.plugin.recordLayoutEngine?.(layout.engineStatus);
-      report.layout = { cached: layout.cached, reused: layout.reused, ms: layout.milliseconds, totalMs: performance.now() - start };
+      report.layout = { cached: layout.cached, reused: layout.reused, ms: layout.milliseconds, totalMs: nowMs() - start };
       this.layoutWorking = true; this.contentEl.dataset.state = 'ready';
       this.contentEl.dataset.layoutMs = String(layout.milliseconds); this.contentEl.dataset.cached = String(layout.cached);
       if (this.presentation === 'nodes') await this.showDetails(!this.detailScope);
       this.layoutWorking = false; if (!current()) return;
       this.statusText = this.provisional ? pendingText(report) : this.idleLayoutText;
-      if (current() && !this.provisional) this.plugin.recordPerformance?.({ notes: result.nodes, edges: result.edges, ingestMs, projectMs, groupsMs: Number(this.contentEl.dataset.refreshGroupMs), layoutMs: layout.milliseconds, totalMs: performance.now() - start });
+      if (current() && !this.provisional) this.plugin.recordPerformance?.({ notes: result.nodes, edges: result.edges, ingestMs, projectMs, groupsMs: Number(this.contentEl.dataset.refreshGroupMs), layoutMs: layout.milliseconds, totalMs: nowMs() - start });
       if ((layout.settled !== false || layout.looksDone) && settings.persistLayout && this.plugin.store.committed !== result.meta.key && complete && !this.provisional && (!settings.declaration.edges.some(e => e.kind === 'producer') || this.plugin.adapter.linksResolved)) {
         const generation = await this.plugin.pipeline.request<BinaryGeneration>(revision, { kind: 'encode' });
         if (!current()) return;
@@ -917,7 +934,7 @@ export class GraphView extends ItemView {
     this.layoutLabel(false); this.statusSummary?.querySelector('.graph-ng-refine')?.remove();
     if (!preserveSelection) this.contributionPage.clear();
     this.renderRevision++;
-    const start = performance.now();
+    const start = nowMs();
     this.renderer?.dispose(); this.detailRenderer = undefined; this.stage.empty(); this.panel.empty();
     const projection = this.groupGraph, generation = this.groupGeneration, source = this.viewSource; if (!projection) return;
     const settings = this.plugin.settings, size = Math.min(100, settings.groupCanvasPageSize), pages = groupPages(projection, size);
@@ -958,7 +975,7 @@ export class GraphView extends ItemView {
       disclosure(conflicts, `${this.projection.quarantined.length} notes share an ID (excluded)`);
       this.paginate(this.projection.quarantined, (note, host) => { host.createEl('button', { text: `${note.path} (${note.id})` }).onclick = () => this.openPath(note.path); }, disclosureBody(conflicts));
     }
-    this.contentEl.dataset.mode = 'groups'; this.contentEl.dataset.groupFirstPageMs = String(performance.now() - start); this.explorePanel?.render();
+    this.contentEl.dataset.mode = 'groups'; this.contentEl.dataset.groupFirstPageMs = String(nowMs() - start); this.explorePanel?.render();
     if (this.contributionPage.selection) { this.renderContributionPanel(); this.contributionPage.update(this.contributionContext()); }
   }
   private section(key: string, cls = `graph-ng-${key}`) {
@@ -966,19 +983,20 @@ export class GraphView extends ItemView {
     details.addEventListener('toggle', () => { if (details.open) this.openSections.add(key); else this.openSections.delete(key); });
     return details;
   }
+  private vaultFile(path: string) { return this.app.vault.getAbstractFileByPath(path); }
   private openPath(path: string) {
-    if (!(this.app.vault.getAbstractFileByPath(path) instanceof TFile)) { new Notice('The referenced note is not available locally.'); return; }
+    if (!(this.vaultFile(path) instanceof TFile)) { new Notice('The referenced note is not available locally.'); return; }
     void this.app.workspace.openLinkText(path, '', 'tab');
   }
   /** Connection card: reuse an open note tab, a new tab, or a split to the right. */
   private openNote(path: string, mode: 'reuse' | 'tab' | 'split') {
-    const file = this.app.vault.getAbstractFileByPath(path), w = this.app.workspace;
+    const file = this.vaultFile(path), w = this.app.workspace;
     if (!(file instanceof TFile)) { new Notice('The referenced note is not available locally.'); return; }
     const leaf = mode === 'split' ? w.getLeaf('split', 'vertical') : (mode === 'reuse' && w.getLeavesOfType('markdown').find(l => !l.getViewState().pinned)) || w.getLeaf('tab');
     void leaf.openFile(file).then(() => w.revealLeaf(leaf)).catch(() => new Notice('Could not open the note'));
   }
   private copyLink(path: string) {
-    const file = this.app.vault.getAbstractFileByPath(path);
+    const file = this.vaultFile(path);
     const link = `[[${file instanceof TFile ? this.app.metadataCache.fileToLinktext(file, '', true) : path.replace(/\.md$/, '')}]]`;
     void navigator.clipboard.writeText(link).then(() => new Notice('Link copied'), () => new Notice('Could not copy the link'));
   }
@@ -1088,7 +1106,7 @@ export class GraphView extends ItemView {
       const index = carrierIndexer(this.plugin.settings.declaration);
       try {
         await sliced(this.plugin.adapter.values(), this.plugin.settings.ingest, row => {
-          if (renderRevision !== this.renderRevision || this.closed) throw new Error('Carrier lookup superseded');
+          if (renderRevision !== this.renderRevision || this.closed) die('Carrier lookup superseded');
           index.add(row);
         });
       } catch (error) { if (renderRevision === this.renderRevision && !this.closed) status.textContent = `Carrier lookup failed: ${String(error)}`; return; }
@@ -1145,7 +1163,7 @@ export class GraphView extends ItemView {
   }
   private async applyLayout(values: PhysicsValues, trial = false, dispatched?: () => void) {
     if (!trial && this.deferredLayout) return this.ensureNotesLayout(values);
-    if (this.closed || !this.positions) throw new Error('Layout unavailable or generation changed');
+    if (this.closed || !this.positions) die('Layout unavailable or generation changed');
     const revision = this.activeRevision, old = this.detailRenderer;
     const current = generationCurrent(() => [this.closed, this.activeRevision, this.projection, this.positions, this.plugin.settings.layout, canonical(this.plugin.settings.layout), this.plugin.settings.layoutEngine, this.renderRevision, this.detailRenderer, this.detailScope, this.visible, this.explored]);
     await this.plugin.serialize(async () => {
@@ -1164,7 +1182,7 @@ export class GraphView extends ItemView {
       };
       const frames = new FrameCadence(paint, recycle);
       try {
-        if (!current() || !this.canApplyLayout(trial)) throw new Error('Layout unavailable or generation changed');
+        if (!current() || !this.canApplyLayout(trial)) die('Layout unavailable or generation changed');
         const next = physicsSettings(this.plugin.settings, values);
         this.layoutWorking = working = true; this.progressAt = 0; this.layoutControl(true); this.passSteps(0, next.layout.iterations);
         finish = old?.beginLayout();
@@ -1234,7 +1252,7 @@ export class GraphView extends ItemView {
   }
   async openSavedView(saved: SavedView) {
     saved = structuredClone(saved);
-    const issue = this.savedViewIssue(saved); if (issue) throw new Error(issue);
+    const issue = this.savedViewIssue(saved); if (issue) die(issue);
     const current = generationCurrent(() => [this.closed, this.activeRevision, this.projection, this.detailScope, this.renderRevision, this.detailRenderer, this.plugin.sourceIdentity, canonical(this.plugin.settings.declaration), this.plugin.settings.groupLevel, this.plugin.settings.projectionFile]);
     await new Promise<void>((resolve, reject) => this.setView(saved.view, () => {
       // Never switch representation, expand scope or construct a renderer to restore a bookmark.
@@ -1272,22 +1290,22 @@ export class GraphView extends ItemView {
     const sent = this.displayView();
     const run = async () => {
       this.exploring = true;
-      const revision = this.activeRevision, started = performance.now();
+      const revision = this.activeRevision, started = nowMs();
       try {
-        if (current && !current()) throw new Error('Graph configuration changed. Review this view again.');
-        if (!this.projection || !currentDetailGeneration(revision, this.activeRevision, this.detailGeneration)) throw new Error('Projection generation changed');
+        if (current && !current()) die('Graph configuration changed. Review this view again.');
+        if (!this.projection || !currentDetailGeneration(revision, this.activeRevision, this.detailGeneration)) die('Projection generation changed');
         const result = await this.plugin.pipeline.request<ViewResult>(revision, { kind: 'explore', view: sent, colors, facetValues: this.plugin.settings.explore.facetValues });
-        if (this.closed || revision !== this.activeRevision || request !== this.exploreRequest || (current && !current())) throw new Error('View request superseded or generation changed');
+        if (this.closed || revision !== this.activeRevision || request !== this.exploreRequest || (current && !current())) die('View request superseded or generation changed');
         if (current) {
           // Saved-view group keys belong to the requested grouping, not the displayed one.
           // Validate the existing worker result before adopting it; no extra evaluation.
           const absent = [...sent.hiddenGroups, ...sent.collapsedGroups].filter(k => !result.explore.groupKeys.includes(k));
-          if (absent.length) throw new Error(`Not present in the saved grouping: ${absent.map(k => groupDisplay(k, result.explore.outsideFolder || k === outsideKey && prefixedFolder(this.grouping(sent)))).join(', ')}. Review the saved definition before opening.`);
+          if (absent.length) die(`Not present in the saved grouping: ${absent.map(k => groupDisplay(k, result.explore.outsideFolder || k === outsideKey && prefixedFolder(this.grouping(sent)))).join(', ')}. Review the saved definition before opening.`);
         }
         this.appliedView = sent; this.explored = result.explore; this.colors = result.colors; this.visible = result.explore.visible; this.groupGraph = this.localGroups(result.groups, sent); this.groupGeneration = revision;
         if (this.viewGeneration !== result.view) this.clearMemberRows();
         this.viewGeneration = result.view; this.viewSource = this.sourceKey(sent);
-        this.contentEl.dataset.exploreMs = String(performance.now() - started); const g = this.view.group; this.contentEl.dataset.groupSource = !g ? 'declared' : g.from === 'folder' ? `folder:${g.depth}` : g.from === 'expr' ? 'expression' : `${g.from}:${g.key}`; this.contentEl.dataset.visibleNodes = String(sum(result.explore.visible));
+        this.contentEl.dataset.exploreMs = String(nowMs() - started); const g = this.view.group; this.contentEl.dataset.groupSource = !g ? 'declared' : g.from === 'folder' ? `folder:${g.depth}` : g.from === 'expr' ? 'expression' : `${g.from}:${g.key}`; this.contentEl.dataset.visibleNodes = String(sum(result.explore.visible));
         this.contributionPage.update(this.contributionContext()); this.statusText = this.statusText;
         if (this.contentEl.dataset.mode === 'groups') { this.showGroups(true); if (this.presentation === 'nodes') await this.showDetails(); }
         else this.syncNotesView();
@@ -1330,7 +1348,7 @@ export class GraphView extends ItemView {
   private async previewExpression(expr: string, context: 'filter' | 'group') {
     const revision = this.activeRevision;
     const result = await this.plugin.pipeline.request<{ matched: number; total: number; groups?: number }>(revision, { kind: 'expression-count', expr, context });
-    if (revision !== this.activeRevision || this.closed) throw new Error('Projection generation changed');
+    if (revision !== this.activeRevision || this.closed) die('Projection generation changed');
     return result;
   }
   /** Rules are presentation: re-evaluated in the worker on existing columns. A rule on a
@@ -1351,7 +1369,7 @@ export class GraphView extends ItemView {
   private themeCache?: { at: number; theme: ReturnType<typeof readTheme> };
   groupColor(code: number): string {
     // Legends ask once per row; read computed host colors at most once per burst.
-    if (!this.themeCache || performance.now() - this.themeCache.at > 250) this.themeCache = { at: performance.now(), theme: readTheme(this.stage, this.plugin.settings) };
+    if (!this.themeCache || nowMs() - this.themeCache.at > 250) this.themeCache = { at: nowMs(), theme: readTheme(this.stage, this.plugin.settings) };
     const size = Math.max(1, Math.min(this.explored?.groupKeys.length ?? 1, 4096)), theme = this.themeCache.theme;
     // External aggregates have opaque group ids and no explore dictionary: neutral group color.
     if (!this.explored || !Number.isSafeInteger(code) || code < 0 || code >= this.explored.groupKeys.length) return theme.group;
@@ -1409,7 +1427,7 @@ export class GraphView extends ItemView {
       // the render revision, not the scope snapshot at construction.
       matches = () => true; publish(detail); return detail;
     }
-    throw new Error('Renderer superseded');
+    die('Renderer superseded');
   }
   async showDetails(clearPanel = true) {
     const focus = this.pendingFocus; this.pendingFocus = undefined;
@@ -1444,7 +1462,7 @@ export class GraphView extends ItemView {
           return typeof title === 'string' ? title.slice(0, 256) : '';
         };
         detail.measureTools = () => this.toolsOverlap(); detail.syncTools?.();
-        detail.showMenu = obsidianMenu(this.app, Menu, path => { const f = this.app.vault.getAbstractFileByPath(path); return f instanceof TFile ? f : null; }, this.leaf);
+        detail.showMenu = obsidianMenu(this.app, Menu, path => { const f = this.vaultFile(path); return f instanceof TFile ? f : null; }, this.leaf);
         detail.onSizingChange = () => { this.explorePanel?.updateSizingReadout(); this.explorePanel?.updateLensControl(); };
         detail.onViewStateChange = () => this.explorePanel?.updateViewState();
         detail.tuneViewState = state => this.explorePanel?.showAppearance(state);

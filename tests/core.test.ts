@@ -247,3 +247,71 @@ test('group canvas ranks largest first without mutating authority; every group r
   const tied = [{ id: 'b', label: 'Beta', count: 5 }, { id: 'a', label: 'Alpha', count: 5 }];
   expect(groupPages({ groups: tied, groupEdges: [] }, 1).canvas(0).groups[0]?.id).toBe('a');
 });
+
+test('streaming edgeHashes and edgeHashSet match hashEdge(JSON.stringify) bit-for-bit across special chars', async () => {
+  const { edgeHashes, edgeHashSet, hashEdge } = await import('../src/core/edge-hash');
+  const d = {
+    ...defaultDeclaration('p@1'),
+    identity: [{ key: 'id' }],
+    columns: ['id'],
+    edges: [
+      { name: 'rel', kind: 'reified' as const, sourceProperty: 's', targetProperty: 't', typeProperty: 'k' },
+      { name: 'links', kind: 'producer' as const, producer: 'p@1', type: 'plain"\\link\n\t\u0000' },
+    ],
+  };
+  const rows: FactRow[] = [
+    { path: 'a.md', properties: { id: 'a"b\\c\n\u0001' }, links: { 'p@1': ['b.md'] } },
+    { path: 'b.md', properties: { id: 'sur\ud800gate' }, links: {} },
+    { path: 'c.md', properties: { id: 'c', s: 'a"b\\c\n\u0001', t: 'sur\ud800gate', k: 'typ\te"x' }, links: {} },
+  ];
+  const p = buildProjection(rows, d);
+  const actual = edgeHashes(p);
+  const expected = new Uint32Array(p.source.length * 2);
+  for (let i = 0; i < p.source.length; i++) {
+    const h = hashEdge(JSON.stringify([p.identities[p.source[i]!]!, p.identities[p.target[i]!]!, p.types[p.type[i]!]!, p.carrierPaths[p.carrier[i]!] ?? null]));
+    expected[i * 2] = h[0]; expected[i * 2 + 1] = h[1];
+  }
+  expect(actual).toEqual(expected);
+  const set = edgeHashSet(actual);
+  for (let i = 0; i < actual.length; i += 2) expect(set.has(actual[i]!, actual[i + 1]!)).toBe(true);
+  expect(set.has(0x12345678, 0x9abcdef0)).toBe(false);
+});
+
+test('canonicalRows matches canonical(declaredFacts) byte-for-byte across unsorted rows, links and nested values', async () => {
+  const { canonicalRows, declaredFacts } = await import('../src/core/generation');
+  const d = {
+    ...defaultDeclaration('p@1'),
+    identity: [{ key: 'id' }],
+    columns: ['tag', 'meta'],
+    edges: [
+      { name: 'links', kind: 'producer' as const, producer: 'p@1', type: 'link' },
+      { name: 'inline', kind: 'inline' as const, key: 'ref', type: 'ref' },
+    ],
+  };
+  const rows: FactRow[] = [
+    { path: 'z.md', properties: { id: 'z', tag: null, meta: { b: 2, a: [1, true, 'x'] }, extra: 'ignored' }, links: { 'p@1': ['b.md', 'a.md'] } },
+    { path: 'a.md', properties: { id: 'a', ref: ['z'] }, links: {} },
+    { path: 'm.md', properties: { id: 'm', tag: 'one\n"two"' }, links: { 'p@1': ['z.md'] } },
+  ];
+  expect(canonicalRows(rows, d)).toBe(canonical(declaredFacts(rows, d)));
+});
+
+test('contractGroups preserves lexical pair ordering and directionality when group indices cross digit widths', () => {
+  const d = { ...defaultDeclaration('p@1'), columns: ['g'], groups: [{ from: 'key' as const, key: 'g' }] };
+  // 12 groups produce string IDs "0".."11": numerically 2 < 10, lexically "10" < "2".
+  const rows: FactRow[] = Array.from({ length: 12 }, (_, i) => ({
+    path: `n${String(i).padStart(2, '0')}.md`,
+    properties: { g: `g${String(i).padStart(2, '0')}` },
+    links: (i === 2 ? { 'p@1': ['n10.md'] } : {}) as Record<string, string[]>,
+  }));
+  const p = buildProjection(rows, d);
+  const full = contractGroups(p, new Uint8Array(p.paths.length).fill(1), 0, true);
+  const summary = contractGroups(p, new Uint8Array(p.paths.length).fill(1), 0, false);
+  expect(full.projection.groupEdges).toHaveLength(1);
+  const e = full.projection.groupEdges[0]!;
+  expect([e.a, e.b]).toEqual(['10', '2']);
+  expect(e.directional).toEqual({ aToB: {}, bToA: { link: 1 } });
+  expect(summary.projection.groupEdges[0]).toEqual(e);
+  expect(summary.contributions).toBeUndefined();
+  expect(summary.members).toBeUndefined();
+});

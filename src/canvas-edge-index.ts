@@ -1,12 +1,11 @@
-// Renderer-only, settled straight segments. Midpoint Morton order groups
-// nearby rows; bounds enclose both endpoints, including long crossings.
+// Renderer-only, settled straight segments. 4D box Morton order separates
+// long crossings from short local segments; bounds enclose both endpoints.
 export const CANVAS_INDEX_ROWS = 160_000;
 const LEAF = 16, LIMIT = 768, VISITS = 4096, ROW_BASE = 262144;
-function spread(n: number) {
-  n = (n | n << 8) & 0x00ff00ff;
-  n = (n | n << 4) & 0x0f0f0f0f;
-  n = (n | n << 2) & 0x33333333;
-  return (n | n << 1) & 0x55555555;
+function spread4(n: number) {
+  n = (n | n << 12) & 0x000f000f;
+  n = (n | n << 6) & 0x03030303;
+  return (n | n << 3) & 0x11111111;
 }
 
 export class CanvasEdgeIndex {
@@ -16,10 +15,13 @@ export class CanvasEdgeIndex {
   private local = new Uint32Array(LIMIT);
   constructor(readonly positions: Float32Array, private source: Uint32Array, private target: Uint32Array, grid: { minX: number; minY: number; width: number; height: number }) {
     const count = source.length, order = new Float64Array(count), leaves = this.leaves = 2 ** Math.ceil(Math.log2(Math.ceil(count / LEAF)));
-    const key = (sum: number, min: number, extent: number) => spread(Math.max(0, Math.min(65535, Math.floor((sum / 2 - min) / extent * 65536))));
+    const q8 = (v: number, min: number, extent: number) => spread4(Math.max(0, Math.min(255, Math.floor((v - min) / extent * 256))));
+    const gx = grid.minX, gy = grid.minY, gw = grid.width, gh = grid.height;
     for (let e = 0; e < count; e++) {
       const a = source[e]! * 2, b = target[e]! * 2;
-      const m = (key(positions[a]! + positions[b]!, grid.minX, grid.width) | key(positions[a+1]! + positions[b+1]!, grid.minY, grid.height) << 1) >>> 0;
+      const ax = positions[a]!, ay = positions[a + 1]!, bx = positions[b]!, by = positions[b + 1]!;
+      const loX = ax < bx ? ax : bx, hiX = ax < bx ? bx : ax, loY = ay < by ? ay : by, hiY = ay < by ? by : ay;
+      const m = (q8(loX, gx, gw) | q8(loY, gy, gh) << 1 | q8(hiX, gx, gw) << 2 | q8(hiY, gy, gh) << 3) >>> 0;
       order[e] = m * ROW_BASE + e;
     }
     order.sort();
@@ -55,6 +57,7 @@ export class CanvasEdgeIndex {
         if (--visits < 0) return false;
         const e = rows[j]!, a = source[e]! * 2, z = target[e]! * 2;
         const ax = p[a]!, ay = p[a+1]!, bx = p[z]!, by = p[z+1]!;
+        if (Math.max(ax, bx) < l || Math.min(ax, bx) > r || Math.max(ay, by) < t || Math.min(ay, by) > b) continue;
         // Positive-area intersection of viewport and butt-capped stroke on all four separating axes.
         const dx = (bx-ax)/2, dy = (by-ay)/2, x = cx-(ax+dx), y = cy-(ay+dy), u = Math.abs(dx), v = Math.abs(dy), len = Math.hypot(dx,dy);
         if (!len || Math.abs(x) >= w+u+radius*v/len || Math.abs(y) >= h+v+radius*u/len ||

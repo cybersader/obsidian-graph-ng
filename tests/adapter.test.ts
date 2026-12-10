@@ -468,3 +468,21 @@ test('a mid-batch revert is compared with acknowledged input, not an old stamp',
     expect((await f.rows(false))[0]!.properties.id).toBe('old');
   } finally { f.adapter.index.dispose(); }
 });
+
+test('LocalAdapter.dispose detaches all registered vault and metadataCache event refs', async () => {
+  const { LocalAdapter } = await import('../src/adapter/local');
+  const vaultOn: symbol[] = [], vaultOff: symbol[] = [], metaOn: symbol[] = [], metaOff: symbol[] = [];
+  const app = {
+    vault: { getMarkdownFiles: () => [], on: () => { const s = Symbol(); vaultOn.push(s); return s; }, offref: (s: symbol) => vaultOff.push(s) },
+    metadataCache: { resolvedLinks: {}, getFileCache: () => undefined, on: () => { const s = Symbol(); metaOn.push(s); return s; }, offref: (s: symbol) => metaOff.push(s) },
+  } as unknown as App;
+  const cleanups: (() => void)[] = [];
+  const plugin = { registerEvent() {}, register(fn: () => void) { cleanups.push(fn); } } as unknown as Plugin;
+  const adapter = new LocalAdapter(app, plugin, 'n@1', 1, () => {});
+  expect(vaultOn.length).toBeGreaterThan(0); expect(metaOn.length).toBeGreaterThan(0);
+  adapter.dispose();
+  expect(vaultOff).toEqual(vaultOn); expect(metaOff).toEqual(metaOn);
+  // Idempotent on second dispose (e.g., plugin unload after resetAdapter).
+  cleanups.forEach(fn => fn());
+  expect(vaultOff).toEqual(vaultOn); expect(metaOff).toEqual(metaOn);
+});

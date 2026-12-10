@@ -131,6 +131,30 @@ test('mangled bundle properties are private to the main bundle', async () => {
   expect(MANGLED_PROPS.filter((n: string) => reserved.has(n) || literals.has(n))).toEqual([]);
 });
 
+test('worker-mangled properties are strictly private to the worker bundle', async () => {
+  const { WORKER_MANGLED_PROPS } = await import('../scripts/mangle-props.mjs');
+  const read = (p: string) => fs.readFileSync(p, 'utf8'), ids = (text: string) => new Set(text.match(/[A-Za-z_$][\w$]*/g));
+  const lib = path.join(import.meta.dir, '../node_modules/typescript/lib'), reserved = new Set<string>(['memory', 'repulse', 'attract', 'SHIFT']);
+  for (const file of fs.readdirSync(lib).filter(f => /^lib\..*\.d\.ts$/.test(f)).map(f => path.join(lib, f))) for (const id of ids(read(file))) reserved.add(id);
+  const src = path.join(import.meta.dir, '../src'), dir = (d: string) => fs.readdirSync(d).filter(f => /\.m?ts$/.test(f)).map(f => path.join(d, f));
+  const workerOnly = new Set(['barnes-hut.ts', 'morton.ts', 'wasm-kernel.ts', 'wasm-kernel-bytes.ts', 'layout.ts', 'layout-engine.ts', 'webgpu-layout.ts', 'webgpu-layout-shaders.ts', 'layout-worker.ts']);
+  // Anything referenced outside worker-only files, or in IPC/shared-core/scripts/e2e, cannot be mangled in workerOptions.
+  const external = [
+    ...dir(src).filter(f => !workerOnly.has(path.basename(f))),
+    ...dir(path.join(src, 'adapter')),
+    ...dir(path.join(src, 'core')).filter(f => !workerOnly.has(path.basename(f))),
+    ...dir(path.join(src, 'core/expr')),
+    ...dir(path.join(import.meta.dir, 'e2e')),
+    ...dir(path.join(import.meta.dir, '../scripts')),
+  ];
+  for (const file of external) for (const id of ids(read(file))) reserved.add(id);
+  const literals = new Set<string>();
+  for (const file of [...dir(src), ...dir(path.join(src, 'core'))]) for (const m of read(file).matchAll(/['"`]([A-Za-z_]\w*)['"`]/g)) literals.add(m[1]!);
+  expect(WORKER_MANGLED_PROPS.length).toBeGreaterThan(0);
+  expect(new Set(WORKER_MANGLED_PROPS).size).toBe(WORKER_MANGLED_PROPS.length);
+  expect(WORKER_MANGLED_PROPS.filter((n: string) => reserved.has(n) || literals.has(n))).toEqual([]);
+});
+
 test('property mangling excludes every declared settings and node-sizing schema key', async () => {
   const { MANGLED_PROPS } = await import('../scripts/mangle-props.mjs');
   const { default: ts } = await import('typescript');

@@ -13,6 +13,6 @@ export function folderPredicate(text: string): Extract<Predicate, { kind: 'folde
 }
 export function folderView(folder: string, name: string): SavedView {
   const predicate = folderPredicate(folder);
-  if (!predicate.prefix.length) throw new Error('Choose a vault-relative folder');
+  if (!predicate.prefix.length) throw Error('Choose a vault-relative folder');
   return { name, view: { ...emptyView(), filters: [predicate], group: { from: 'folder', depth: 1, prefix: predicate.prefix } }, camera: null };
 }
