@@ -106,13 +106,14 @@ export const defaultExplore = (): ExploreSettings => ({ panelOpen: true, facetVa
 const flags = 'edgeDirection curvedEdges hoverHighlight groupHalos autoPalette labelFade softwareEffects carrierTint carrierLod zoomAdapt tierRings focusEdges offscreenPips focusRipple tierLegend labelPlates clickOpens bridgesFirst minimap breadcrumb'.split(' ');
 const unit = 'edgeOpacity edgeColorMix glow dimOpacity haloOpacity carrierOpacity carrierBridgeAccent'.split(' ');
 const counts = 'edgeDensityReference curveSegments glowMaxNodes curvesMaxEdges halosMaxGroups hubsMaxGroups carrierDensityReference'.split(' ');
+const integerFrom = (value: unknown, minimum = 0) => isInt(value) && (value as number) >= minimum;
 export function validateVisuals(v: unknown): asserts v is Visuals {
   if (!isObj(v)) fail('visuals must be an object');
   const o = v, known = Object.keys(defaultVisuals());
   for (const k of Object.keys(o)) if (!known.includes(k)) fail(`Unknown visual setting: ${k}`);
   for (const k of flags) if (typeof o[k] !== 'boolean') fail(`visuals.${k} must be boolean`);
   for (const k of unit) if (typeof o[k] !== 'number' || !(o[k] as number >= 0 && o[k] as number <= 1)) fail(`visuals.${k} must be between 0 and 1`);
-  for (const k of counts) if (!isInt(o[k]) || (o[k] as number) < 0) fail(`visuals.${k} must be a nonnegative integer (0 disables)`);
+  for (const k of counts) if (!integerFrom(o[k])) fail(`visuals.${k} must be a nonnegative integer (0 disables)`);
   for (const [k, lo, hi, msg] of [['degreeSizing', 0, 24, 'between 0 and 24'], ['curvature', 0, .5, 'between 0 and 0.5'], ['curveSegments', 2, 32, '2–32'], ['labelTierScale', 1, 1.6, '1–1.6'], ['tierMinSize', 0, 16, '0–16'], ['cameraAnimationMs', 0, 5000, '0–5000']] as const)
     if (typeof o[k] !== 'number' || !((o[k] as number) >= lo && (o[k] as number) <= hi)) fail(`visuals.${k} must be ${msg}`);
   for (const [key, values, msg] of [['degreeCurve', DEGREE_CURVES, 'sqrt, log, linear or legacy'], ['edgeMode', EDGE_MODES, 'all, focus or off'], ['edgeCompositing', ['blend', 'density'], 'blend or density'], ['labelStyle', ['anchored', 'ranked'], 'anchored or ranked'], ['motion', ['full', 'reduced', 'off'], 'full, reduced or off'], ['carrierLines', ['auto', 'through', 'direct']], ['namePriority', ['connected', 'selection', 'all']], ['clickFraming', ['off', 'center', 'fit-neighbours']], ['cardPlacement', ['auto', 'side', 'sheet']], ['emphasis', ['adaptive', 'scale'], 'adaptive or scale'], ['carrierBridge', ['blend', 'source'], 'blend or source']] as const)
@@ -127,7 +128,7 @@ export function validateExplore(v: unknown): asserts v is ExploreSettings {
   const d = o.disabledDerived;
   if (!Array.isArray(d) || d.length > 64 || d.some(x => !x || typeof x !== 'object' || Object.keys(x).some(k => !['location', 'key', 'pattern'].includes(k)) || typeof x.location !== 'string' || x.location.length > 160 || typeof x.key !== 'string' || x.key.length > 4096 || typeof x.pattern !== 'string' || x.pattern.length > 64)) fail('explore.disabledDerived must be at most 64 disabled derive records');
   if (typeof o.panelOpen !== 'boolean') fail('explore.panelOpen must be boolean');
-  for (const k of ['facetValues', 'legendPageSize'] as const) if (!isInt(o[k]) || (o[k] as number) < 1 || (o[k] as number) > 10000) fail(`explore.${k} must be 1–10000`);
+  for (const k of ['facetValues', 'legendPageSize'] as const) if (!integerFrom(o[k], 1) || (o[k] as number) > 10000) fail(`explore.${k} must be 1–10000`);
   validateView(o.view); validateSaved(o.savedViews);
 }
 /** Saves folder prefixes as segments so view state stays settings-sharing safe. */
@@ -255,22 +256,22 @@ export function validateSettings(v: unknown): asserts v is Settings {
   if (s.nodeSizing?.policy === 'predictable') validateNodeRadius(s.nodeSize);
   for (const k of Object.keys(s)) if (!keys.includes(k)) fail(`Unknown setting: ${k}`);
   if (s.settingsVersion !== 2) fail('Unsupported settings version');
-  if (!isInt(s.workerRestarts) || s.workerRestarts < 0) fail('workerRestarts must be a nonnegative integer');
+  if (!integerFrom(s.workerRestarts)) fail('workerRestarts must be a nonnegative integer');
   if (!PERFORMANCE_MODES.includes(s.performance) || typeof s.performanceDiagnostics !== 'boolean' || typeof s.performanceSuggestions !== 'boolean' || typeof s.performancePrompted !== 'boolean') fail('Invalid performance settings');
   if (typeof s.quickStart !== 'boolean') fail('Invalid Quick start setting');
   if (s.typeFilters !== undefined && typeof s.typeFilters !== 'boolean') fail('Invalid Search box setting');
   if (!LAYOUT_ENGINES.includes(s.layoutEngine)) fail('Invalid layout engine');
   validateDeclaration(s.declaration);
-  if (!s.ingest || !isInt(s.ingest.chunkRows) || s.ingest.chunkRows < 1 || !Number.isFinite(s.ingest.budgetMs) || s.ingest.budgetMs <= 0) fail('Invalid ingestion budget');
+  if (!s.ingest || !integerFrom(s.ingest.chunkRows, 1) || !Number.isFinite(s.ingest.budgetMs) || s.ingest.budgetMs <= 0) fail('Invalid ingestion budget');
   if (!s.cache || typeof s.cache.directory !== 'string' || (s.cache.directory !== '' && (!s.cache.directory.startsWith('cache/') || s.cache.directory.split('/').some(p => !p || p === '..' || p === '.') || /[\\:]/.test(s.cache.directory)))) fail('Cache directory must be empty or a plugin-owned cache/ subdirectory');
-  if (!isInt(s.cache.retainedArtifacts) || s.cache.retainedArtifacts < 0 || !isInt(s.cache.maxRetainedBytes) || s.cache.maxRetainedBytes < 0) fail('Invalid derived-cache retention budget');
-  if (!isInt(s.cache.chunkBytes) || s.cache.chunkBytes < 4 || s.cache.chunkBytes > 1048576 || !isInt(s.cache.maxGenerationBytes) || s.cache.maxGenerationBytes < s.cache.chunkBytes) fail('Invalid cache byte budget');
-  if (!isInt(s.maxSettingsBytes) || s.maxSettingsBytes < 1) fail('Invalid settings byte budget');
-  if (!isInt(s.maxProjectionBytes) || s.maxProjectionBytes < 1) fail('Invalid projection byte budget');
+  if (!integerFrom(s.cache.retainedArtifacts) || !integerFrom(s.cache.maxRetainedBytes)) fail('Invalid derived-cache retention budget');
+  if (!integerFrom(s.cache.chunkBytes, 4) || s.cache.chunkBytes > 1048576 || !integerFrom(s.cache.maxGenerationBytes, s.cache.chunkBytes)) fail('Invalid cache byte budget');
+  if (!integerFrom(s.maxSettingsBytes, 1)) fail('Invalid settings byte budget');
+  if (!integerFrom(s.maxProjectionBytes, 1)) fail('Invalid projection byte budget');
   for (const key of 'frameBackstopMs shaderPollMs contextRestoreTimeoutMs cameraMinRatio cameraMaxRatio debounceMs workerTimeoutMs nodeSize edgeSize labelSize groupRadius groupCurveDivisor groupEdgeHitRadius groupCurveSamples groupLoopScale groupRingPadding labelDensity labelGridCellSize labelRenderedSizeThreshold edgeWidthScale'.split(' ') as (keyof Settings)[]) if (!Number.isFinite(s[key]) || (s[key] as number) <= 0) fail(`${key} must be positive`);
-  for (const key of 'canvasMaxDetailNodes canvasMaxDetailEdges labelCandidateMultiplier labelsMaxPerViewport streamEveryIterations groupLevel groupCurveSamples listPageSize groupCanvasPageSize cachedDeclarations'.split(' ') as (keyof Settings)[]) if (!isInt(s[key]) || (s[key] as number) < (key === 'groupLevel' ? 0 : 1)) fail(`Invalid ${key}`);
+  for (const key of 'canvasMaxDetailNodes canvasMaxDetailEdges labelCandidateMultiplier labelsMaxPerViewport streamEveryIterations groupLevel groupCurveSamples listPageSize groupCanvasPageSize cachedDeclarations'.split(' ') as (keyof Settings)[]) if (!integerFrom(s[key], key === 'groupLevel' ? 0 : 1)) fail(`Invalid ${key}`);
   if (s.cameraMinRatio >= s.cameraMaxRatio) fail('cameraMinRatio must be less than cameraMaxRatio');
-  for (const key of 'maxProjectionGroups maxProjectionPairs maxProjectionCarriers'.split(' ') as (keyof Settings)[]) if (!isInt(s[key]) || (s[key] as number) < 0) fail(`${key} must be a nonnegative integer (0 means unlimited)`);
+  for (const key of 'maxProjectionGroups maxProjectionPairs maxProjectionCarriers'.split(' ') as (keyof Settings)[]) if (!integerFrom(s[key])) fail(`${key} must be a nonnegative integer (0 means unlimited)`);
   for (const key of 'backgroundColor nodeColor edgeColor groupColor textColor'.split(' ') as (keyof Settings)[]) if (!/^#[0-9a-f]{6}$/i.test(s[key] as string)) fail(`${key} must be #rrggbb`);
   if (typeof s.persistLayout !== 'boolean' || typeof s.projectionFile !== 'string') fail('Invalid persistence or projectionFile');
   if (s.projectionFile && (s.projectionFile.startsWith('/') || s.projectionFile.split('/').includes('..') || !s.projectionFile.endsWith('.json'))) fail('projectionFile must be a vault-relative .json path');

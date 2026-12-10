@@ -29,14 +29,17 @@ function enqueue(queue: Queue, key: string | symbol, job: Job) {
 const queueKey = Symbol.for('graph-ng.startup-facts.queues');
 const queues = (globalThis as unknown as Record<symbol, WeakMap<BinaryAdapter, Map<string, Queue>>>)[queueKey] ??= new WeakMap();
 function bounded(value: unknown, depth = 0) {
-  const pending: [unknown, number][] = [[value, depth]]; let left = FACT_VALUES;
+  const pending: unknown[] = [value, depth]; let left = FACT_VALUES;
   while (pending.length) {
-    const [v, depth] = pending.pop()!;
+    const d = pending.pop() as number, v = pending.pop()!;
     if (typeof v === 'number' && !Number.isFinite(v)) invalid();
     if (!v || typeof v !== 'object') continue;
-    if (depth >= 64) invalid();
+    if (d >= 64) invalid();
     const children = Object.values(v); if ((left -= children.length) < 0) invalid();
-    for (const child of children) pending.push([child, depth + 1]);
+    for (const c of children) {
+      if (typeof c === 'number' && !Number.isFinite(c)) invalid();
+      else if (c && typeof c === 'object') pending.push(c, d + 1);
+    }
   }
   return FACT_VALUES - left;
 }

@@ -169,7 +169,7 @@ export class LocalAdapter {
           // and only if a manifest exists. Keep the room binding in the final digest.
           let namespace: string | undefined;
           const key = async (check: () => void, id: string) => digest([2, namespace ??= await this.cacheKey(check), id]);
-          await sliced([...this.paths], { chunkRows: 256, budgetMs: 8 }, path => {
+          if (paths.size) await sliced([...this.paths], { chunkRows: 256, budgetMs: 8 }, path => {
             if (!current()) return;
             const room = this.#route(path); if (!room) return;
             paths.get(room)?.add(path);
@@ -296,8 +296,14 @@ export class LocalAdapter {
   }
   private declaration?: GraphDeclaration;
   #excluded: string[] = [];
+  #needsLinks = true;
+  #declInfo(d?: GraphDeclaration) {
+    this.#needsLinks = !d || d.edges.some(e => e.kind === 'producer' && e.producer === this.producer);
+    return (d?.exclude ?? []).map(f => folderPath(f) + '/');
+  }
   /** Declared excluded folders never enter paths, rows, coverage or identity. */
-  #kept = (path: string) => !this.#excluded.some(f => path.startsWith(f + '/'));
+  #kept = (path: string) => !this.#excluded.some(f => path.startsWith(f));
+  #allLinks() { for (const p of this.paths) if (!Object.hasOwn(this.app.metadataCache.resolvedLinks, p)) return false; return true; }
   #markdown() { return this.app.vault.getMarkdownFiles().filter(f => this.#kept(f.path)); }
   private keys?: string[];
   private vaultRefs: EventRef[] = [];
@@ -313,14 +319,14 @@ export class LocalAdapter {
   #debounceMs: number; #onChange: (changed: Set<string>) => void; #streaming: boolean; #propertySource?: PropertySource;
   constructor(readonly app: App, plugin: Plugin, readonly producer: string, debounceMs: number, onChange: (changed: Set<string>) => void, streaming = false, declaration?: GraphDeclaration, propertySource?: PropertySource) {
     this.#debounceMs = debounceMs; this.#onChange = onChange; this.#streaming = streaming; this.#propertySource = propertySource;
-    this.declaration = declaration; this.keys = declaration ? declaredKeys(declaration) : undefined; this.#excluded = (declaration?.exclude ?? []).map(folderPath);
+    this.declaration = declaration; this.keys = declaration ? declaredKeys(declaration) : undefined; this.#excluded = this.#declInfo(declaration);
     this.index = new IncrementalIndex(path => this.#streaming ? undefined : this.read(path), changed => {
       // Native resolution can report the same facts repeatedly while a large vault hydrates.
       // Compare the declared input, not host object identity or irrelevant metadata/body fields.
       // During ingestion the worker may already hold an unacknowledged batch, including a
       // value later reverted by an event. Keep those events rather than compare older stamps.
-      if (this.#streaming && !this.#ingesting) changed = new Set([...changed].filter(path => {
-        try { return this.stamp(this.read(path)) !== this.sent.get(path); } catch { return true; }
+      if (this.#streaming && !this.#ingesting && this.sent.size) changed = new Set([...changed].filter(path => {
+        try { const prev = this.sent.get(path); return prev === undefined || this.stamp(this.read(path)) !== prev; } catch { return true; }
       }));
       for (const path of changed) { this.dirty.set(path, ++this.changeVersion); if (this.#streaming) { this.indexed.delete(path); if (this.paths.has(path)) this.pendingPropertyPaths.add(path); } }
       if (!this.#ingesting && (!this.#streaming || changed.size || this.factsComplete() !== this.sentComplete)) onChange(changed);
@@ -339,7 +345,7 @@ export class LocalAdapter {
     onMeta(app.metadataCache.on('changed', change));
     onMeta(app.metadataCache.on('resolve', file => { this.factVersion++; if (file.extension === 'md' && this.#kept(file.path)) this.index.change(file.path); }));
     // Property coverage cannot substitute for the native resolver's per-source readiness.
-    onMeta(app.metadataCache.on('resolved', () => { const wasReady = this.linksResolved; this.linksResolved ||= !this.#streaming || (this.indexed.size === this.paths.size && (!this.#propertySource || [...this.paths].every(path => Object.hasOwn(app.metadataCache.resolvedLinks, path)))); if (!wasReady && this.linksResolved) this.index.notify(); return this.verifyProperties({ chunkRows: 256, budgetMs: 8 }, true); }));
+    onMeta(app.metadataCache.on('resolved', () => { const wasReady = this.linksResolved; this.linksResolved ||= !this.#streaming || (this.indexed.size === this.paths.size && (!this.#propertySource || this.#allLinks())); if (!wasReady && this.linksResolved) this.index.notify(); return this.verifyProperties({ chunkRows: 256, budgetMs: 8 }, true); }));
     onVault(app.vault.on('create', file => { for (const child of markdownFiles(file)) change(child); }));
     onVault(app.vault.on('modify', file => { if (file instanceof TFile) change(file); }));
     onVault(app.vault.on('delete', file => {
@@ -376,7 +382,7 @@ export class LocalAdapter {
   configure(declaration: GraphDeclaration) {
     if (JSON.stringify(declaration) !== JSON.stringify(this.declaration)) void this.purgeFacts();
     this.declaration = declaration; this.keys = declaredKeys(declaration);
-    const excluded = (declaration.exclude ?? []).map(folderPath);
+    const excluded = this.#declInfo(declaration);
     if (excluded.join('\n') !== this.#excluded.join('\n')) { this.#excluded = excluded; this.invalidate(); }
   }
   async *columns(reset: boolean, options: IngestOptions): AsyncGenerator<{ columns: RowColumns; removed: string[]; reset: boolean }> {
@@ -417,7 +423,7 @@ export class LocalAdapter {
       });
       current(); this.reloadRequired = false;
       this.seedComplete = this.indexed.size === this.paths.size;
-      if (this.seedComplete && [...this.paths].every(path => Object.hasOwn(this.app.metadataCache.resolvedLinks, path))) this.linksResolved = true;
+      if (this.seedComplete && this.#allLinks()) this.linksResolved = true;
       this.#ingesting = false; this.sentComplete = this.factsComplete(); finished = true;
     } catch (error) {
       current(); if (!this.savedFacts.size) throw error;
@@ -488,8 +494,8 @@ export class LocalAdapter {
     const fm = (usable ? fact.frontmatter : cache?.frontmatter) ?? {}, properties = Object.create(null) as Record<string, unknown>;
     for (const key of this.keys ?? Object.keys(fm)) if (key !== 'position' && Object.hasOwn(fm, key)) properties[key] = fm[key];
     // Derived properties never invent the declared native producer's targets.
-    const links = !this.declaration || this.declaration.edges.some(e => e.kind === 'producer' && e.producer === this.producer)
-      ? { [this.producer]: Object.keys(this.app.metadataCache.resolvedLinks[path] ?? {}).filter(p => p.endsWith('.md')).sort() } : undefined;
+    let rawLinks: Record<string, number> | undefined;
+    const links = this.#needsLinks ? { [this.producer]: (rawLinks = this.app.metadataCache.resolvedLinks[path]) ? Object.keys(rawLinks).filter(p => p.endsWith('.md')).sort() : [] } : undefined;
     return { path, properties, links };
   }
 }

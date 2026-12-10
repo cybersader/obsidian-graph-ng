@@ -50,7 +50,9 @@ const scalar = (v: unknown): v is Scalar => v === null || typeof v === 'string' 
 const values = (v: unknown): string[] => typeof v === 'string' ? [v] : v == null ? [] : Array.isArray(v) ? v.filter(x => x !== null && scalar(x)).map(String) : scalar(v) ? [String(v)] : [];
 const has = (r: FactRow, k: string) => Object.hasOwn(r.properties, k);
 /** The first reified rule a row satisfies: the row is that rule's relationship note. */
-export const relationshipRule = (r: FactRow, d: GraphDeclaration) => d.edges.find(e => e.kind === 'reified' && has(r, e.sourceProperty) && has(r, e.targetProperty));
+export function relationshipRule(r: FactRow, d: GraphDeclaration) {
+  for (let i = 0; i < d.edges.length; i++) { const e = d.edges[i]!; if (e.kind === 'reified' && has(r, e.sourceProperty) && has(r, e.targetProperty)) return e; }
+}
 function remapDictionary(dict: string[], codes: Uint32Array): DictionaryColumn {
   const n = dict.length;
   if (!dict.some((v, i) => i > 0 && dict[i - 1]! > v)) return { values: dict, codes };
@@ -75,12 +77,11 @@ function propertyColumn(nodes: readonly FactRow[], key: string): DictionaryColum
 }
 export function buildProjection(input: readonly FactRow[], d: GraphDeclaration): Projection {
   const sorted = input.some((r, i) => i > 0 && input[i - 1]!.path > r.path) ? [...input].sort((a, b) => compare(a.path, b.path)) : input;
-  const nIn = sorted.length, allPaths = new Map<string, number>(), byId = new Map<string, number>();
+  const nIn = sorted.length, byId = new Map<string, number>();
   const excluded = new Uint8Array(nIn), rowIds = new Array<string>(nIn), idKeys = d.identity;
   for (let i = 0; i < nIn; i++) {
     const r = sorted[i]!;
     if (i > 0 && sorted[i - 1]!.path === r.path) fail(`Duplicate path: ${r.path}`);
-    allPaths.set(r.path, i);
     let id = r.path;
     for (let k = 0; k < idKeys.length; k++) {
       const v = r.properties[idKeys[k]!.key];
@@ -93,9 +94,13 @@ export function buildProjection(input: readonly FactRow[], d: GraphDeclaration):
   }
   for (let i = 0; i < nIn; i++) {
     const id = rowIds[i]!;
-    if (id !== sorted[i]!.path) {
-      const pathOwner = allPaths.get(id);
-      if (pathOwner !== undefined && pathOwner !== i) { excluded[i] = 1; excluded[pathOwner] = 1; }
+    if (id !== sorted[i]!.path && id >= sorted[0]!.path && id <= sorted[nIn - 1]!.path) {
+      let lo = 0, hi = nIn - 1;
+      while (lo <= hi) {
+        const mid = (lo + hi) >>> 1, p = sorted[mid]!.path;
+        if (p < id) lo = mid + 1; else if (p > id) hi = mid - 1;
+        else { if (mid !== i) { excluded[i] = 1; excluded[mid] = 1; } break; }
+      }
     }
   }
   const quarantined: { path: string; id: string }[] = [], rows: FactRow[] = [], keptIds: string[] = [], gone = new Set<string>();
@@ -110,15 +115,15 @@ export function buildProjection(input: readonly FactRow[], d: GraphDeclaration):
   // A quarantined source loses its relationships too; each counts once, whatever its destination.
   if (quarantined.length) for (let i = 0; i < nIn; i++) if (excluded[i]) {
     const r = sorted[i]!;
-    for (let j = 0; j < d.edges.length; j++) { const e = d.edges[j]!; if (e.kind !== 'reified' || has(r, e.sourceProperty) && has(r, e.targetProperty)) tally(e.name).excluded += own(r, e); }
+    for (let j = 0; j < d.edges.length; j++) { const e = d.edges[j]!; if (e.kind !== 'reified' || has(r, e.sourceProperty) && has(r, e.targetProperty)) { const n = own(r, e); if (n) tally(e.name).excluded += n; } }
   }
-  const nRows = rows.length, carriers = new Set<string>(), ruleNotes: Record<string, number> = Object.create(null);
+  const nRows = rows.length, ruleNotes: Record<string, number> = Object.create(null);
   const reifiedAsNodes = d.display.reifiedAsNodes, rowToNode = new Int32Array(nRows).fill(-1);
   const nodes: FactRow[] = [], paths: string[] = [], identities: string[] = [], carrierPaths = new Array<string>(nRows);
   const references = new Map<string, number>(), nodeIndex = d.edges.some(e => e.kind === 'producer') ? new Map<string, number>() : undefined, carrierNodesArr: number[] = [];
   for (let i = 0; i < nRows; i++) {
     const r = rows[i]!, e = relationshipRule(r, d); carrierPaths[i] = r.path;
-    if (e) { carriers.add(r.path); if (!reifiedAsNodes) carriers.add(keptIds[i]!); ruleNotes[e.name] = (ruleNotes[e.name] ?? 0) + 1; }
+    if (e) ruleNotes[e.name] = (ruleNotes[e.name] ?? 0) + 1;
     if (reifiedAsNodes || !e) {
       const ni = nodes.length, id = keptIds[i]!;
       rowToNode[i] = ni; nodes.push(r); paths.push(r.path);
@@ -128,10 +133,15 @@ export function buildProjection(input: readonly FactRow[], d: GraphDeclaration):
       carrierNodesArr.push(e ? i + 1 : 0);
     }
   }
-  const miss = (rule: string, from: string, ...refs: string[]) => { const t = tally(rule); if (refs.some(r => gone.has(r))) t.excluded++; else if (refs.some(r => carriers.has(r))) t.lines++; else { t.missing++; if (missed.length < 100) missed.push([rule, from, refs.join(', ')]); } };
+  let carriers: Set<string> | undefined;
+  const miss = (rule: string, from: string, ...refs: string[]) => {
+    if (!carriers) { carriers = new Set(); for (let i = 0; i < nRows; i++) if (rowToNode[i]! < 0 || carrierNodesArr[rowToNode[i]!]!) { carriers.add(rows[i]!.path); if (!reifiedAsNodes) carriers.add(keptIds[i]!); } }
+    const t = tally(rule); if (refs.some(r => gone.has(r))) t.excluded++; else if (refs.some(r => carriers!.has(r))) t.lines++; else { t.missing++; if (missed.length < 100) missed.push([rule, from, refs.join(', ')]); }
+  };
   // Path fallback is always available, but it must never silently shadow a declared identity.
   for (let i = 0; i < paths.length; i++) {
     const path = paths[i]!;
+    if (path === identities[i]) continue;
     const existing = references.get(path);
     if (existing !== undefined && existing !== i) fail(`Identity conflicts with path: ${path}`);
     references.set(path, i);
@@ -164,8 +174,7 @@ export function buildProjection(input: readonly FactRow[], d: GraphDeclaration):
       } else if (selfNode < 0) {
         const nOwn = own(r, e); if (nOwn) tally(e.name).lines += nOwn;
       } else {
-        const map = e.kind === 'inline' ? references : nodeIndex!;
-        const ti = internType(e.type);
+        const map = e.kind === 'inline' ? references : nodeIndex!, ti = internType(e.type);
         const emit = (ref: string) => { const t = map.get(ref); if (t === undefined) { unresolved++; miss(e.name, r.path, ref); } else { tally(e.name).drawn++; pushEdge(selfNode, t, ti, NONE, 0); } };
         if (e.kind === 'inline') {
           const iv = r.properties[e.key];

@@ -98,6 +98,11 @@ export async function setRelationshipDisplay(plugin: { settings: Settings; apply
 }
 let expressionPanelId = 0;
 const parseRaw = (raw: string): Scalar => { try { const v: unknown = JSON.parse(raw); return v === null || ['string', 'number', 'boolean'].includes(typeof v) ? v as Scalar : raw; } catch { return raw; } };
+function selectControl(host: HTMLElement, label: string) { return host.createEl('select', { attr: { 'aria-label': label } }); }
+function selectOption(host: HTMLElement, value: string | undefined, text = value) { return host.createEl('option', { value, text }); }
+function checkbox(host: HTMLElement, label: string) { return host.createEl('input', { attr: { type: 'checkbox', 'aria-label': label } }); }
+function errorBox(host: HTMLElement, text?: string) { return host.createDiv({ cls: 'graph-ng-explore-error', text, attr: { role: 'alert' } }); }
+const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
 /** One nonmodal overlay; opening tools never changes the canvas rectangle or graph. */
 export class ExplorePanel {
   readonly root: HTMLElement;
@@ -188,7 +193,7 @@ export class ExplorePanel {
     this.closeButton.onblur = () => { this.saveFocus = false; };
     this.root.onkeydown = e => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); this.close(); } };
     this.counts = this.root.createDiv({ cls: 'graph-ng-explore-counts' });
-    this.alert = this.root.createDiv({ cls: 'graph-ng-explore-error', attr: { role: 'alert' } });
+    this.alert = errorBox(this.root);
     // Panel validation and view-operation feedback are separate messages; neither erases the other.
     this.invalid = this.alert.createDiv(); this.feedback = this.alert.createDiv();
     this.body = this.root.createDiv({ cls: 'graph-ng-explore-body' });
@@ -248,7 +253,7 @@ export class ExplorePanel {
   /** A view that would fail settings validation is never applied or persisted. */
   private update(patch: Partial<ExploreView>, after?: () => void) {
     const next = { ...this.view, ...patch };
-    try { validateView(next); } catch (e) { this.invalid.textContent = `Not applied: ${e instanceof Error ? e.message : String(e)}`; return; }
+    try { validateView(next); } catch (e) { this.invalid.textContent = `Not applied: ${errorText(e)}`; return; }
     this.invalid.textContent = ''; this.view = next; this.host.setView(this.view, after); this.render();
   }
   private toolTitle() { return this.tool === 'members' ? 'Groups & members' : TOOLS.find(([tool]) => tool === this.tool)![1]; }
@@ -384,10 +389,10 @@ export class ExplorePanel {
         void this.host.preview(source, context).then(count => {
           if (input.isConnected && source === input.value) feedback.textContent = `${plural(count.matched, 'matching note')}${count.groups === undefined ? '' : `, in ${plural(count.groups, 'group')}`}`;
         }).catch(e => { if (input.isConnected && source === input.value) feedback.textContent = String(e).includes('generation changed') ? 'Projection changed; edit to refresh count' : `Preview: ${String(e)}`; });
-      }, 150); this.expressionTimers.add(timer);
+      }, 150); this.expressionTimers.add(timer); return timer;
     };
     let pending: ReturnType<typeof setTimeout> | undefined;
-    input.oninput = () => { if (pending) { clearTimeout(pending); this.expressionTimers.delete(pending); } const before = new Set(this.expressionTimers); sync(); pending = [...this.expressionTimers].find(t => !before.has(t)); };
+    input.oninput = () => { if (pending) { clearTimeout(pending); this.expressionTimers.delete(pending); } pending = sync(); };
     apply.onclick = () => { try { const ast = checked(input.value, context); const source = editAsExpression(context === 'filter' ? { kind: 'expr', expr: input.value } : { from: 'expr', expr: input.value }); if (!source.text) fail(source.reason); submit(source.text); } catch (e) { feedback.textContent = String(e); } };
     details.ontoggle = () => { if (details.open && context === 'group' && !input.value && this.view.group) { input.value = editAsExpression(this.view.group).text ?? ''; if (input.value) sync(); } };
     if (input.value) sync(); else apply.disabled = true;
@@ -410,7 +415,7 @@ export class ExplorePanel {
         const builder = chip.createEl('details', { cls: 'graph-ng-chip-json' });
         disclosure(builder, 'JSON', { 'aria-label': `Edit builder filter ${i + 1} as JSON` });
         const body = disclosureBody(builder), input = body.createEl('textarea', { attr: { 'aria-label': `Builder filter ${i + 1}` } }); input.value = JSON.stringify(f, null, 2);
-        const error = body.createDiv({ cls: 'graph-ng-explore-error', attr: { role: 'alert' } });
+        const error = errorBox(body);
         panelButton(body, 'Save builder entry', () => { try { const value: unknown = JSON.parse(input.value); validatePredicate(value); this.update({ filters: this.view.filters.map((p, j) => j === i ? value : p) }); } catch (e) { error.textContent = String(e); } });
       }
       const remove = icon(chip, `Remove filter: ${summary.text}`, 'x', 'graph-ng-remove');
@@ -431,8 +436,8 @@ export class ExplorePanel {
     if (!facet) return;
     const box = host.createDiv({ cls: 'graph-ng-toggles', attr: { role: 'group', 'aria-label': `Show notes by ${facet.key}` } }), head = box.createDiv({ cls: 'graph-ng-toggle-head' });
     head.createSpan({ text: 'Show by' });
-    const select = head.createEl('select', { attr: { 'aria-label': 'Show by property' } });
-    for (const f of eligible) select.createEl('option', { value: f.key, text: f.key }).selected = f === facet;
+    const select = selectControl(head, 'Show by property');
+    for (const f of eligible) selectOption(select, f.key).selected = f === facet;
     select.onchange = () => { this.toggleKey = select.value; this.render(); };
     const present = facet.values.map(v => v.raw).filter(v => v !== 'undefined'), { hidden } = toggledValues(this.view.filters, facet.key, present);
     for (const v of facet.values) {
@@ -445,12 +450,12 @@ export class ExplorePanel {
   /** Property choices are exactly the materialized declared columns, plus folder prefixes. */
   private predicateForm(host: HTMLElement, r: ExploreResult, action: string, submit: (p: Predicate) => void, extra?: (row: HTMLElement) => void) {
     const filter = action === 'Add filter', form = host.createDiv({ cls: filter ? 'graph-ng-form graph-ng-builder' : 'graph-ng-form', attr: filter ? { role: 'group', 'aria-label': 'Add filter' } : {} }); extra?.(form);
-    const property = form.createEl('select', { attr: { 'aria-label': 'Property' } });
-    for (const f of r.facets) property.createEl('option', { value: `k:${f.key}`, text: f.key });
-    property.createEl('option', { value: 'folder', text: 'Folder' });
-    const op = form.createEl('select', { attr: { 'aria-label': 'Operator' } });
-    for (const [v, t] of [['eq', 'is'], ['in', 'is any of'], ['exists', 'exists']]) op.createEl('option', { value: v, text: t });
-    const values = form.createEl('select', { attr: { 'aria-label': 'Value' } }), folder = form.createEl('input', { attr: { type: 'text', placeholder: 'Folder/Subfolder', 'aria-label': 'Folder prefix' } });
+    const property = selectControl(form, 'Property');
+    for (const f of r.facets) selectOption(property, `k:${f.key}`, f.key);
+    selectOption(property, 'folder', 'Folder');
+    const op = selectControl(form, 'Operator');
+    for (const [v, t] of [['eq', 'is'], ['in', 'is any of'], ['exists', 'exists']]) selectOption(op, v, t);
+    const values = selectControl(form, 'Value'), folder = form.createEl('input', { attr: { type: 'text', placeholder: 'Folder/Subfolder', 'aria-label': 'Folder prefix' } });
     // Native options cannot align a count column; the selection's note count sits beside the picker.
     const matched = countSpan(form, ''); matched.setAttribute('aria-live', 'polite');
     const count = () => { const facet = r.facets.find(f => `k:${f.key}` === property.value), picked = new Set([...values.selectedOptions ?? []].map(o => o.value)), n = facet?.values.reduce((a, v) => a + (picked.has(v.raw) ? v.count : 0), 0) ?? 0; matched.textContent = values.hidden || !picked.size ? '' : plural(n, 'note'); };
@@ -458,12 +463,12 @@ export class ExplorePanel {
       const isFolder = property.value === 'folder'; op.hidden = isFolder; folder.hidden = !isFolder;
       values.hidden = isFolder || op.value === 'exists'; values.multiple = op.value === 'in'; values.size = op.value === 'in' ? 5 : 1; values.empty();
       const facet = r.facets.find(f => `k:${f.key}` === property.value);
-      for (const v of facet?.values ?? []) values.createEl('option', { value: v.raw, text: v.label });
+      for (const v of facet?.values ?? []) selectOption(values, v.raw, v.label);
       if (facet && facet.distinct > facet.values.length) values.createEl('option', { text: `… ${facet.distinct - facet.values.length} more (increase the value limit)`, attr: { disabled: 'true' } });
       count();
     };
     property.onchange = op.onchange = sync; values.onchange = count; sync();
-    const add = form.createEl('button', { text: action, cls: filter ? 'graph-ng-add' : 'mod-cta' }), error = form.createDiv({ cls: 'graph-ng-explore-error', attr: { role: 'alert' } });
+    const add = form.createEl('button', { text: action, cls: filter ? 'graph-ng-add' : 'mod-cta' }), error = errorBox(form);
     add.onclick = () => {
       try {
         const key = property.value.slice(2); let p: Predicate;
@@ -473,18 +478,18 @@ export class ExplorePanel {
         else { if (!values.value) fail('Choose a value'); p = { kind: 'eq', key, value: parseRaw(values.value) }; }
         validatePredicate(p); if (p.kind === 'in' && !p.values.length) fail('Choose at least one value');
         error.textContent = ''; submit(p);
-      } catch (e) { error.textContent = e instanceof Error ? e.message : String(e); }
+      } catch (e) { error.textContent = errorText(e); }
     };
     this.expressionField(host, r, action === 'Add filter' ? 'Filter expression' : 'Rule expression', 'filter', expr => submit({ kind: 'expr', expr }));
   }
   private groups(host: HTMLElement, r: ExploreResult) {
     const d = this.settings.declaration, row = settingRow(host, 'Group by', 'graph-ng-select');
-    const select = row.createEl('select', { attr: { 'aria-label': 'Group by' } });
+    const select = selectControl(row, 'Group by');
     const options: [string, GroupSource | null][] = [['Declared default', null], ...d.groups.map(g => [groupLabel(g), g] as [string, GroupSource])];
     for (const f of r.facets) if (!d.groups.some(g => g.from === 'key' && g.key === f.key)) options.push([`Property: ${f.key}`, { from: 'key', key: f.key }]);
     for (let depth = 1; depth <= 4; depth++) if (!d.groups.some(g => g.from === 'folder' && g.depth === depth && g.prefix === undefined)) options.push([`Folder depth ${depth}`, { from: 'folder', depth }]);
-    options.forEach(([label, g], i) => { const o = select.createEl('option', { value: String(i), text: label }); o.selected = canonical(g) === canonical(this.view.group); });
-    if (this.view.group && !options.some(([, g]) => canonical(g) === canonical(this.view.group))) { options.push([groupLabel(this.view.group), this.view.group]); select.createEl('option', { value: String(options.length - 1), text: options.at(-1)![0] }).selected = true; }
+    options.forEach(([label, g], i) => { const o = selectOption(select, String(i), label); o.selected = canonical(g) === canonical(this.view.group); });
+    if (this.view.group && !options.some(([, g]) => canonical(g) === canonical(this.view.group))) { options.push([groupLabel(this.view.group), this.view.group]); selectOption(select, String(options.length - 1), options.at(-1)![0]).selected = true; }
     select.onchange = () => this.update({ group: options[Number(select.value)]![1], hiddenGroups: [], collapsedGroups: [] });
     const advanced = host.createEl('details', { cls: 'graph-ng-group-advanced' });
     advanced.open = this.drafts.has('Group expression');
@@ -509,7 +514,7 @@ export class ExplorePanel {
     const list = host.createDiv({ cls: 'graph-ng-legend graph-ng-group-legend', attr: { role: 'list', 'aria-label': 'Groups and notes shown' } }), hidden = new Set(this.view.hiddenGroups), collapsed = new Set(this.view.collapsedGroups);
     for (const i of order.slice(0, this.groupLimit)) {
       const key = r.groupKeys[i]!, label = groupDisplay(r.groupLabels[i]!, r.outsideFolder), item = list.createDiv({ cls: 'graph-ng-legend-row', attr: { role: 'listitem' } });
-      const eye = item.createEl('input', { attr: { type: 'checkbox', 'aria-label': `Show ${label}` } }); eye.checked = !hidden.has(key);
+      const eye = checkbox(item, `Show ${label}`); eye.checked = !hidden.has(key);
       // Persisted keys are capped; an over-long key cannot be hidden or collapsed by name.
       const storable = key.length <= VIEW_LIMITS.keyLength; eye.disabled = !storable && eye.checked;
       eye.onchange = () => this.update({ hiddenGroups: eye.checked ? this.view.hiddenGroups.filter(k => k !== key) : [...this.view.hiddenGroups, key] });
@@ -533,25 +538,25 @@ export class ExplorePanel {
     const form = body.createDiv({ cls: 'graph-ng-derive-grid' });
     const field = <K extends 'select' | 'input'>(label: string, tag: K, attr: Record<string, string>) => { const l = form.createEl('label', { cls: 'graph-ng-field' }), caption = l.createSpan({ text: label }); return [l.createEl(tag, { attr: { 'aria-label': label, ...attr } }), caption] as const; };
     const [source] = field('Derive from', 'select', {});
-    source.createEl('option', { value: '$identity', text: 'ID' }); source.createEl('option', { value: '$path', text: 'Path' });
-    for (const f of r.facets) source.createEl('option', { value: f.key, text: f.key });
+    selectOption(source, '$identity', 'ID'); selectOption(source, '$path', 'Path');
+    for (const f of r.facets) selectOption(source, f.key);
     const [kind] = field('Take', 'select', {});
-    for (const [v, t] of [['segment', 'One part'], ['prefix', 'First parts']]) kind.createEl('option', { value: v, text: t });
+    for (const [v, t] of [['segment', 'One part'], ['prefix', 'First parts']]) selectOption(kind, v, t);
     const [delimiter] = field('Split at', 'input', { type: 'text', value: ':', maxlength: '8' });
     const [n, caption] = field('Part (0 = first, -1 = last)', 'input', { type: 'number', value: '0', min: '-64', max: '63' });
     kind.onchange = () => { const prefix = kind.value === 'prefix', label = prefix ? 'Number of parts' : 'Part (0 = first, -1 = last)'; caption.textContent = label; n.setAttribute('aria-label', label); if (prefix && Number(n.value) < 1) n.value = '1'; };
-    const error = body.createDiv({ cls: 'graph-ng-explore-error', attr: { role: 'alert' } });
+    const error = errorBox(body);
     panelButton(form, 'Group', () => {
       const transform = kind.value === 'prefix' ? { kind: 'prefix' as const, delimiter: delimiter.value, segments: Number(n.value) } : { kind: 'segment' as const, delimiter: delimiter.value, index: Number(n.value) };
       const group: GroupSource = { from: 'derived', key: source.value, transform };
-      try { validateDerivedGroup(group); error.textContent = ''; this.update({ group, hiddenGroups: [], collapsedGroups: [] }); } catch (e) { error.textContent = e instanceof Error ? e.message : String(e); }
+      try { validateDerivedGroup(group); error.textContent = ''; this.update({ group, hiddenGroups: [], collapsedGroups: [] }); } catch (e) { error.textContent = errorText(e); }
     }, false, 'graph-ng-add');
   }
   private colors(host: HTMLElement, r: ExploreResult) {
     const d = this.settings.declaration, hidden = new Set(this.view.hiddenColors), list = host.createDiv({ cls: 'graph-ng-legend' });
     const toggle = (name: string, on: boolean) => this.update({ hiddenColors: on ? this.view.hiddenColors.filter(n => n !== name) : [...this.view.hiddenColors, name] });
     d.colors.forEach((rule, i) => {
-      const item = list.createDiv({ cls: 'graph-ng-legend-row' }), eye = item.createEl('input', { attr: { type: 'checkbox', 'aria-label': `Show ${rule.name}` } });
+      const item = list.createDiv({ cls: 'graph-ng-legend-row' }), eye = checkbox(item, `Show ${rule.name}`);
       eye.checked = !hidden.has(rule.name); eye.onchange = () => toggle(rule.name, eye.checked);
       if (/^#[0-9a-f]{6}$/i.test(rule.color)) {
         const swatch = item.createEl('input', { cls: 'graph-ng-color', attr: { type: 'color', 'aria-label': `Color for ${rule.name}` } }); swatch.value = rule.color;
@@ -563,7 +568,7 @@ export class ExplorePanel {
       up.onclick = () => { const next = d.colors.slice(); [next[i - 1], next[i]] = [next[i]!, next[i - 1]!]; void this.host.setColors(next); };
       panelButton(item, '×', () => void this.host.setColors(d.colors.filter((_, j) => j !== i)), false, 'clickable-icon', { 'aria-label': `Delete rule ${rule.name}` });
     });
-    const rest = list.createDiv({ cls: 'graph-ng-legend-row' }), eye = rest.createEl('input', { attr: { type: 'checkbox', 'aria-label': 'Show notes matching no rule' } });
+    const rest = list.createDiv({ cls: 'graph-ng-legend-row' }), eye = checkbox(rest, 'Show notes matching no rule');
     eye.checked = !hidden.has(NO_COLOR); eye.onchange = () => toggle(NO_COLOR, eye.checked);
     rest.createSpan({ cls: 'graph-ng-legend-name', text: this.settings.visuals.autoPalette ? 'No rule (group colors)' : 'No rule' });
     countSpan(rest, r.colorCounts[d.colors.length]!);
@@ -585,7 +590,7 @@ export class ExplorePanel {
     if (this.host.setRelationshipDisplay && hasReified(this.settings.declaration)) this.relationshipDisplay(host);
     const hidden = new Set(this.view.hiddenTypes), list = host.createDiv({ cls: 'graph-ng-legend graph-ng-type-legend', attr: { role: 'list', 'aria-label': 'Relationship types and edges shown' } });
     r.types.forEach((type, i) => {
-      const item = list.createDiv({ cls: 'graph-ng-legend-row', attr: { role: 'listitem' } }), eye = item.createEl('input', { attr: { type: 'checkbox', 'aria-label': `Show ${type} relationships` } });
+      const item = list.createDiv({ cls: 'graph-ng-legend-row', attr: { role: 'listitem' } }), eye = checkbox(item, `Show ${type} relationships`);
       eye.checked = !hidden.has(type); eye.onchange = () => this.update({ hiddenTypes: eye.checked ? this.view.hiddenTypes.filter(t => t !== type) : [...this.view.hiddenTypes, type] });
       item.createSpan({ cls: 'graph-ng-legend-name', text: type });
       this.legendCount(item, r.typeVisible[i]!, r.typeTotals[i]!, 'edge');
@@ -638,13 +643,13 @@ export class ExplorePanel {
     const label = presets.createEl('label', { cls: 'graph-ng-preset-choice' });
     label.createSpan({ cls: 'graph-ng-sr-only', text: 'Layout preset' });
     const names = ['Recommended', ...PHYSICS_PRESETS.map(([name]) => name)], select = label.createEl('select');
-    for (const name of names) select.createEl('option', { text: name, value: name });
+    for (const name of names) selectOption(select, name);
     select.value = names.includes(this.physicsUndo?.name ?? '') ? this.physicsUndo!.name : 'Recommended'; select.disabled = this.physicsBusy;
     panelButton(presets, 'Use preset', () => fill(select.value === 'Recommended' ? recommended : presetValues(select.value, recommended), select.value), this.physicsBusy);
     const savedEngine = () => this.settings.layoutEngine ?? 'auto';
     const engineNames = { auto: 'Auto', processor: 'Processor', graphics: 'Graphics chip' };
-    const engine = settingRow(host, 'Layout engine', 'graph-ng-select', 'Auto uses Processor at every graph size. Choose Graphics chip on this device: it can be much faster on large graphs with a capable GPU.').createEl('select', { attr: { 'aria-label': 'Layout engine' } });
-    for (const value of LAYOUT_ENGINES) engine.createEl('option', { value, text: engineNames[value] });
+    const engine = selectControl(settingRow(host, 'Layout engine', 'graph-ng-select', 'Auto uses Processor at every graph size. Choose Graphics chip on this device: it can be much faster on large graphs with a capable GPU.'), 'Layout engine');
+    for (const value of LAYOUT_ENGINES) selectOption(engine, value, engineNames[value]);
     engine.value = this.graphicsTrial ? 'graphics' : this.layoutEngineDraft ?? savedEngine(); engine.disabled = this.physicsBusy;
     engine.onchange = () => { this.graphicsTrial = false; this.layoutEngineDraft = engine.value as LayoutEnginePreference; this.updateGraphicsHint(); summarize(); };
     const hint = host.createDiv({ cls: 'graph-ng-setting-line graph-ng-graphics-hint' });
@@ -688,7 +693,7 @@ export class ExplorePanel {
         input.disabled = this.physicsBusy; input.checked = value; input.onchange = () => { draft[key] = input.checked; summarize(); };
       } else progressiveSlider(parent, { label: title, desc: help, curve: PHYSICS_CURVES[key]!, value, def: def as number, disabled: this.physicsBusy, cls: 'graph-ng-physics-field', attr: { step: key === 'iterations' ? '1' : 'any', ...((key === 'familyPull' || key === 'hubGravity') ? { min: '0', max: '10' } : key === 'gravity' ? { min: '0' } : key === 'iterations' ? { min: '1' } : {}) }, changed: v => { draft[key] = v; summarize(); } });
     }
-    host.createDiv({ cls: 'graph-ng-explore-error', text: this.physicsError, attr: { role: 'alert' } });
+    errorBox(host, this.physicsError);
     const unsettled = this.host.layoutSettled?.() === false;
     if (unsettled) this.note(host, this.host.layoutOutcome?.() || 'Layout not settled');
     const actions = host.createDiv({ cls: 'graph-ng-layout-actions' });
@@ -704,7 +709,7 @@ export class ExplorePanel {
         if (this.finishDraft !== undefined) values.finishFully = this.finishDraft;
         physicsSettings(this.settings, values);
         this.physicsError = ''; await this.runLayout(values, true);
-      } catch (e) { this.physicsError = `Not applied: ${e instanceof Error ? e.message : String(e)}`; if (!this.disposed) this.render(); }
+      } catch (e) { this.physicsError = `Not applied: ${errorText(e)}`; if (!this.disposed) this.render(); }
     };
   }
   updateLensControl() {

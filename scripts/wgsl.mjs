@@ -15,7 +15,8 @@ const localWgsl = new Set([
   'pile', 'start', 'escape', 'depth', 'parent', 'link', 'previous', 'rank', 'visits', 'cell',
   'mass', 'leaf', 'center', 'radius', 'contains', 'width', 'node', 'distance',
   'factor', 'swing', 'traction', 'root', 'convergence', 'speed', 'nextConvergence', 'position',
-  'movement', 'extent', 'quiet',
+  'movement', 'extent', 'quiet', 'bin', 'sum', 'base', 'gap', 'old', 'key',
+  // Keep `length` (builtin) and `group` (@group attribute) unchanged.
 ]);
 const shortName = i => i < 26 ? String.fromCharCode(65 + i) : String.fromCharCode(65 + Math.floor(i / 26) - 1) + String.fromCharCode(65 + i % 26);
 const sharedMap = Object.fromEntries(sharedWgsl.map((name, i) => [name, shortName(i)]));

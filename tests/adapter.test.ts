@@ -10,7 +10,7 @@ import { buildProjection } from '../src/core/projection';
 import { contractGroups } from '../src/core/group-projection';
 import { explore, emptyView } from '../src/core/explore';
 
-async function propertyFixture(source?: PropertySource, edges = false, onChange = () => {}, count = 2, debounceMs = 1) {
+async function propertyFixture(source?: PropertySource, edges = false, onChange: (changed: Set<string>) => void = () => {}, count = 2, debounceMs = 1) {
   const { LocalAdapter } = await import('../src/adapter/local');
   const files = Array.from({ length: count }, (_, i) => new FixtureFile(['a.md', 'b.md'][i] ?? `note-${i}.md`));
   const caches = new Map<string, any>(), links: Record<string, Record<string, number>> = {};
@@ -485,4 +485,237 @@ test('LocalAdapter.dispose detaches all registered vault and metadataCache event
   // Idempotent on second dispose (e.g., plugin unload after resetAdapter).
   cleanups.forEach(fn => fn());
   expect(vaultOff).toEqual(vaultOn); expect(metaOff).toEqual(metaOn);
+});
+
+test('cold-burst flush skips metadataCache reads while sent is empty, then deduplicates unchanged and emits changed flushes', async () => {
+  const notifications: Set<string>[] = [];
+  const f = await propertyFixture(undefined, false, changed => notifications.push(new Set(changed)), 2, 5000);
+  const cacheReads: string[] = [];
+  const nativeGet = f.adapter.app.metadataCache.getFileCache;
+  f.adapter.app.metadataCache.getFileCache = file => { cacheReads.push(file.path); return nativeGet(file); };
+  f.caches.set('a.md', { frontmatter: { id: 'a', category: 'Cat' } });
+  f.caches.set('b.md', { frontmatter: { id: 'b', category: 'Cat' } });
+  try {
+    // Before any ingestion, sent is empty: flush marks dirty and notifies without calling getFileCache.
+    expect(((f.adapter as any).sent as Map<string, string>).size).toBe(0);
+    f.events.get('changed')!(f.files[0]);
+    f.events.get('resolve')!(f.files[0]);
+    f.events.get('changed')!(f.files[1]);
+    f.adapter.index.flush();
+    expect(cacheReads).toEqual([]);
+    expect(notifications.length).toBe(1);
+    expect([...notifications[0]!].sort()).toEqual(['a.md', 'b.md']);
+    const dirty = (f.adapter as any).dirty as Map<string, number>;
+    expect(dirty.has('a.md')).toBe(true);
+    expect(dirty.has('b.md')).toBe(true);
+
+    // After ingestion populates sent, an unchanged flush reads to compare stamps and deduplicates (no onChange).
+    await f.rows(true);
+    cacheReads.length = 0;
+    notifications.length = 0;
+    f.events.get('changed')!(f.files[0]);
+    f.adapter.index.flush();
+    expect(cacheReads).toEqual(['a.md']);
+    expect(notifications).toEqual([]);
+
+    // A declared property change in sent does emit onChange and flows through incremental columns().
+    f.caches.set('a.md', { frontmatter: { id: 'a-updated', category: 'Cat' } });
+    f.events.get('changed')!(f.files[0]);
+    f.adapter.index.flush();
+    expect(notifications.length).toBe(1);
+    expect([...notifications[0]!]).toEqual(['a.md']);
+    expect((await f.rows(false)).map(r => [r.path, r.properties.id])).toEqual([['a.md', 'a-updated']]);
+  } finally { f.dispose(); }
+});
+
+test('partial sent skips propertySource.get and getFileCache for unsent paths while deduplicating sent ones', async () => {
+  const notifications: Set<string>[] = [];
+  const sourceReads: string[] = [];
+  const cacheReads: string[] = [];
+  const ids = new Map<string, string>([['a.md', 'id-a'], ['b.md', 'id-b']]);
+  const f = await propertyFixture(
+    { get: p => { sourceReads.push(p); return fact(p, { verified: true, frontmatter: { id: ids.get(p), category: 'Cat' } }); } },
+    false,
+    changed => notifications.push(new Set(changed)),
+    1,
+    5000,
+  );
+  const nativeGet = f.adapter.app.metadataCache.getFileCache;
+  f.adapter.app.metadataCache.getFileCache = file => { cacheReads.push(file.path); return nativeGet(file); };
+  try {
+    // Empty sent: flush skips propertySource.get and getFileCache entirely.
+    f.events.get('changed')!(f.files[0]);
+    f.adapter.index.flush();
+    expect(sourceReads).toEqual([]);
+    expect(cacheReads).toEqual([]);
+    expect(notifications.length).toBe(1);
+    expect([...notifications[0]!]).toEqual(['a.md']);
+
+    // Ingest a.md so sent has only a.md; then introduce b.md which is NOT in sent.
+    await f.rows(true);
+    sourceReads.length = 0;
+    cacheReads.length = 0;
+    notifications.length = 0;
+    const bFile = new FixtureFile('b.md');
+    f.files.push(bFile);
+    f.events.get('changed')!(f.files[0]); // unchanged, in sent
+    f.events.get('changed')!(bFile);      // new, absent from sent
+    f.adapter.index.flush();
+    // Only a.md (in sent) is read to check its stamp; b.md bypasses read() completely.
+    expect(sourceReads).toEqual(['a.md']);
+    expect(cacheReads).toEqual([]);
+    expect(notifications.length).toBe(1);
+    expect([...notifications[0]!]).toEqual(['b.md']);
+    const dirty = (f.adapter as any).dirty as Map<string, number>;
+    expect(dirty.has('a.md')).toBe(false);
+    expect(dirty.has('b.md')).toBe(true);
+
+    // After ingesting b.md, unchanged flush for b.md is deduplicated; changed flush emits.
+    expect((await f.rows(false)).map(r => r.path)).toEqual(['b.md']);
+    sourceReads.length = 0;
+    notifications.length = 0;
+    f.events.get('resolve')!(bFile);
+    f.adapter.index.flush();
+    expect(sourceReads).toEqual(['b.md']);
+    expect(notifications).toEqual([]);
+
+    ids.set('b.md', 'id-b-changed');
+    f.events.get('changed')!(bFile);
+    f.adapter.index.flush();
+    expect(notifications.length).toBe(1);
+    expect([...notifications[0]!]).toEqual(['b.md']);
+    expect((await f.rows(false)).map(r => [r.path, r.properties.id])).toEqual([['b.md', 'id-b-changed']]);
+
+    // After invalidate() empties sent, burst flushes skip reads again.
+    f.adapter.invalidate();
+    sourceReads.length = 0;
+    notifications.length = 0;
+    f.events.get('changed')!(f.files[0]);
+    f.adapter.index.flush();
+    expect(sourceReads).toEqual([]);
+    expect(notifications.length).toBe(1);
+    expect([...notifications[0]!]).toEqual(['a.md']);
+  } finally { f.dispose(); }
+});
+
+test('pre-suffixed excluded folder boundary keeps sibling prefixes and root-adjacent names, and configure() invalidates on change', async () => {
+  const { LocalAdapter } = await import('../src/adapter/local');
+  const allPaths = [
+    'Archive',
+    'Archive-root.md',
+    'Archive.md',
+    'Archive/nested/deep.md',
+    'Archive/note.md',
+    'Archive2/note.md',
+    'Live/note.md',
+    'sub/Archive/note.md',
+  ];
+  const files = allPaths.map(p => new FixtureFile(p));
+  const events = new Map<string, (...args: any[]) => void>();
+  const app = {
+    vault: { getMarkdownFiles: () => files, getAbstractFileByPath: (p: string) => files.find(f => f.path === p), on() {}, read() { throw new Error('body read forbidden'); } },
+    metadataCache: { getFileCache: (f: FixtureFile) => ({ frontmatter: { id: f.path } }), resolvedLinks: {}, on: (n: string, fn: (...args: any[]) => void) => events.set(n, fn) },
+  } as unknown as App;
+  const base = { ...defaultDeclaration('n@1'), identity: [{ key: 'id' }], columns: ['id'], edges: [] };
+  const initial = { ...base, exclude: ['Archive/'] };
+  const adapter = new LocalAdapter(app, { register() {}, registerEvent() {} } as unknown as Plugin, 'n@1', 1, () => {}, true, initial);
+  const ingest = async (reset: boolean) => {
+    const out: FactRow[] = [];
+    let sawReset = false;
+    for await (const b of adapter.columns(reset, { chunkRows: 8, budgetMs: 8 })) { sawReset ||= b.reset; out.push(...unpackRows(b.columns)); }
+    return { paths: out.map(r => r.path).sort(), sawReset };
+  };
+  try {
+    const first = await ingest(true);
+    expect(first.paths).toEqual(['Archive', 'Archive-root.md', 'Archive.md', 'Archive2/note.md', 'Live/note.md', 'sub/Archive/note.md']);
+    expect(adapter.coverage()).toEqual({ indexed: 6, listed: 6 });
+
+    // Events on excluded files must not enter dirty/rows.
+    events.get('changed')!(files.find(f => f.path === 'Archive/note.md')!);
+    adapter.index.flush();
+    expect((await ingest(false)).paths).toEqual([]);
+
+    // Equivalent exclude representation (['Archive'] vs 'Archive/') must not spuriously invalidate sent.
+    const sentBefore = ((adapter as any).sent as Map<string, string>).size;
+    adapter.configure({ ...base, exclude: [['Archive']] });
+    expect(((adapter as any).sent as Map<string, string>).size).toBe(sentBefore);
+
+    // Changing exclude invalidates sent and forces columns(false) into a reset with updated filtering.
+    adapter.configure({ ...base, exclude: [['Archive2'], ['Archive', 'nested']] });
+    expect(((adapter as any).sent as Map<string, string>).size).toBe(0);
+    expect(adapter.coverage().indexed).toBe(0);
+    const updated = await ingest(false);
+    expect(updated.sawReset).toBe(true);
+    expect(updated.paths).toEqual(['Archive', 'Archive-root.md', 'Archive.md', 'Archive/note.md', 'Live/note.md', 'sub/Archive/note.md']);
+    expect(adapter.coverage()).toEqual({ indexed: 6, listed: 6 });
+
+    // Clearing exclude invalidates and admits all files.
+    adapter.configure({ ...base, exclude: [] });
+    expect(((adapter as any).sent as Map<string, string>).size).toBe(0);
+    const cleared = await ingest(false);
+    expect(cleared.sawReset).toBe(true);
+    expect(cleared.paths).toEqual([...allPaths].sort());
+    expect(adapter.coverage()).toEqual({ indexed: allPaths.length, listed: allPaths.length });
+  } finally { adapter.dispose(); }
+});
+
+test('needsLinks toggle emits producer links only when a matching producer rule is active and restores them on switch-back', async () => {
+  const { LocalAdapter } = await import('../src/adapter/local');
+  const files = [new FixtureFile('a.md'), new FixtureFile('b.md')];
+  let linkReads = 0;
+  const resolvedLinks: Record<string, Record<string, number>> = Object.create(null);
+  Object.defineProperty(resolvedLinks, 'a.md', {
+    enumerable: true,
+    configurable: true,
+    get() { linkReads++; return { 'c.md': 1, 'b.md': 2, 'image.png': 1 }; },
+  });
+  resolvedLinks['b.md'] = {};
+  const app = {
+    vault: { getMarkdownFiles: () => files, getAbstractFileByPath: (p: string) => files.find(f => f.path === p), on() {}, read() { throw new Error('body read forbidden'); } },
+    metadataCache: { getFileCache: (f: FixtureFile) => ({ frontmatter: { id: f.path } }), resolvedLinks, on() {} },
+  } as unknown as App;
+  const withProducer = { ...defaultDeclaration('native@1'), identity: [{ key: 'id' }], columns: ['id'] };
+  const withoutProducer = { ...withProducer, edges: [{ name: 'see', kind: 'inline' as const, key: 'see', type: 'see' }] };
+  const otherProducer = { ...withProducer, edges: [{ name: 'other', kind: 'producer' as const, producer: 'other@1', type: 'link' }] };
+  const adapter = new LocalAdapter(app, { register() {}, registerEvent() {} } as unknown as Plugin, 'native@1', 1, () => {}, true, withProducer);
+  const undeclaredAdapter = new LocalAdapter(app, { register() {}, registerEvent() {} } as unknown as Plugin, 'native@1', 1, () => {}, true);
+  try {
+    // Constructor with no declaration defaults to emitting links for this.producer.
+    expect(((undeclaredAdapter as any).read('a.md') as FactRow).links).toEqual({ 'native@1': ['b.md', 'c.md'] });
+
+    // Matching producer rule: read() extracts sorted .md links and columns() packs the producer.
+    linkReads = 0;
+    expect(((adapter as any).read('a.md') as FactRow).links).toEqual({ 'native@1': ['b.md', 'c.md'] });
+    expect(((adapter as any).read('b.md') as FactRow).links).toEqual({ 'native@1': [] });
+    expect(linkReads).toBe(1);
+
+    // Switch to declaration with no producer rules: read() and columns() omit links and never access resolvedLinks.
+    adapter.configure(withoutProducer);
+    linkReads = 0;
+    expect(((adapter as any).read('a.md') as FactRow).links).toBeUndefined();
+    expect([...adapter.values()].every(r => r.links === undefined)).toBe(true);
+    for await (const batch of adapter.columns(true, { chunkRows: 8, budgetMs: 8 })) expect(batch.columns.producers).toEqual([]);
+    expect(linkReads).toBe(0);
+
+    // Switch to declaration with a non-matching producer: still omits links without reading resolvedLinks.
+    adapter.configure(otherProducer);
+    linkReads = 0;
+    expect(((adapter as any).read('a.md') as FactRow).links).toBeUndefined();
+    expect(linkReads).toBe(0);
+
+    // Switch back to matching producer: read() and columns() restore producer links.
+    adapter.configure(withProducer);
+    linkReads = 0;
+    expect(((adapter as any).read('a.md') as FactRow).links).toEqual({ 'native@1': ['b.md', 'c.md'] });
+    expect(linkReads).toBe(1);
+    const restored: FactRow[] = [];
+    for await (const batch of adapter.columns(true, { chunkRows: 8, budgetMs: 8 })) {
+      expect(batch.columns.producers).toEqual(['native@1']);
+      restored.push(...unpackRows(batch.columns));
+    }
+    expect(restored.find(r => r.path === 'a.md')?.links).toEqual({ 'native@1': ['b.md', 'c.md'] });
+  } finally {
+    adapter.dispose();
+    undeclaredAdapter.dispose();
+  }
 });

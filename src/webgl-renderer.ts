@@ -35,6 +35,14 @@ const TOOLS_MIN_ROOM = 240;
 const FOCUS_LABELS = 64;
 /** Selection ripple length (ms), and the inset of off-screen pips from the view border (CSS px). */
 const RIPPLE_MS = 250, PIP_INSET = 56;
+const translate = (x: number, y: number) => `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
+const colorCss = (bytes: Uint8Array, k: number) => `rgb(${bytes[k]},${bytes[k + 1]},${bytes[k + 2]})`;
+const circle = (ctx: CanvasRenderingContext2D, x: number, y: number, radius: number) => { ctx.beginPath(); ctx.arc(x, y, radius, 0, Math.PI * 2); };
+const drawElements = (gl: WebGL2RenderingContext, count: number, instances: number) => gl.drawElementsInstanced(gl.TRIANGLES, count, gl.UNSIGNED_SHORT, 0, instances);
+const elementPool = (parent: HTMLElement, list: HTMLElement[], count: number, cls: string) => {
+  while (list.length > count) list.pop()!.remove();
+  while (list.length < count) list.push(parent.appendChild(el('div', '', cls)));
+};
 let descriptionId = 0;
 export interface CoordinateToken { current(): boolean; commit(): void; rollback(): void; discard(): void }
 
@@ -863,8 +871,7 @@ export class DetailRenderer {
   }
   private packDiscs() {
     this.discData = this.discs(this.halos, this.hubs);
-    while (this.hubLabels.length > Math.min(64, this.hubs.length)) this.hubLabels.pop()!.remove();
-    while (this.hubLabels.length < Math.min(64, this.hubs.length)) this.hubLabels.push(this.overlay.appendChild(el('div', '', 'graph-ng-hub-label')));
+    elementPool(this.overlay, this.hubLabels, Math.min(64, this.hubs.length), 'graph-ng-hub-label');
     this.hubLabels.forEach((el, i) => { const h = this.hubs[i]!; el.textContent = `${this.groupName(h.group)} (${h.count.toLocaleString()})`; });
   }
   private async program(vertex: string, fragment: string, current: () => boolean): Promise<Program> {
@@ -1509,7 +1516,7 @@ export class DetailRenderer {
         if (source.size && target.size) return { name: [...source].join(', ') + ' → ' + [...target].join(', '), type: [...types].join(', ') };
       },
       group: n => { const key = this.view.groupCodes?.[n] ?? -1; return { key, label: this.groupName(key) }; },
-      color: n => { const c = this.colorBytes, k = n * 4; return `rgb(${c[k]},${c[k + 1]},${c[k + 2]})`; },
+      color: n => { const c = this.colorBytes, k = n * 4; return colorCss(c, k); },
       groups: n => { const names = new Map<number, string>(), name = (m: number) => names.get(m) ?? names.set(m, this.name(m)).get(m)!; return connectionGroups(n, this.edges, p, on, this.baseVisible, byInterest(this.interestOf(n), (a, b) => nameCollator.compare(name(a), name(b)))); },
       isolated: () => !!this.isolation,
       frontier: n => this.frontier.get(n) ?? 0,
@@ -1684,7 +1691,7 @@ export class DetailRenderer {
       const n = i < 2 ? notes[i ? k - 1 : 0]! : notes[i - 1]!, q = this.screenPoint(n), r = radius(n), d = i < 2 ? 0 : r * .75 + 6;
       if (i < 2) m.style.width = m.style.height = `${Math.round(2 * r + 12)}px`; else if (m.textContent !== String(i - 1)) m.textContent = String(i - 1);
       if (i >= 2) m.hidden = !labelInView(q.x + d - 12, q.y - d - 12, 24, 24, this.width, this.height);
-      m.style.opacity = String(focus); m.style.transform = `translate(${Math.round(q.x + d)}px, ${Math.round(q.y - d)}px) translate(-50%, -50%)`;
+      m.style.opacity = String(focus); m.style.transform = translate(q.x + d, q.y - d) + ' translate(-50%, -50%)';
     });
   }
   /** Select a relationship (never opens). The card lists every drawn parallel row between the pair;
@@ -1793,17 +1800,17 @@ export class DetailRenderer {
         if (density) {
           gl.bindFramebuffer(gl.FRAMEBUFFER, this.densityBuffer); gl.viewport(0, 0, this.densitySize[0]!, this.densitySize[1]!);
           gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); gl.blendFunc(gl.ONE, gl.ONE);
-          gl.uniform1i(u.layer!, 2); gl.drawElementsInstanced(gl.TRIANGLES, 6 * policy.segments, gl.UNSIGNED_SHORT, 0, this.projection.source.length);
+          gl.uniform1i(u.layer!, 2); drawElements(gl, 6 * policy.segments, this.projection.source.length);
           gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, this.canvas.width, this.canvas.height); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
           const tone = this.programs[4]!; gl.useProgram(tone.handle); gl.uniform1i(tone.uniforms.atlas!, 6); gl.uniform3f(tone.uniforms.outline!, p[4]! / 255, p[5]! / 255, p[6]! / 255);
           gl.bindVertexArray(null); gl.drawArrays(gl.TRIANGLES, 0, 6);
           gl.useProgram(program.handle); gl.bindVertexArray(this.vaos[0]!); gl.uniform1i(u.layer!, 3);
         }
-        gl.drawElementsInstanced(gl.TRIANGLES, 6 * policy.segments, gl.UNSIGNED_SHORT, 0, this.projection.source.length);
+        drawElements(gl, 6 * policy.segments, this.projection.source.length);
       }
       else if (i === 1) {
         if (layer === 2) { gl.disableVertexAttribArray(0); gl.vertexAttrib1f(0, this.sizes[this.selected]!); gl.disableVertexAttribArray(1); gl.vertexAttribI4ui(1, this.carrierGeometry.nodes[this.selected]!, 0, 0, 0); }
-        gl.drawElementsInstanced(gl.TRIANGLES, 6, gl.UNSIGNED_SHORT, 0, layer === 2 ? 1 : this.visible.length);
+        drawElements(gl, 6, layer === 2 ? 1 : this.visible.length);
         if (layer === 2) { gl.enableVertexAttribArray(0); gl.enableVertexAttribArray(1); }
       }
       else if (i === 2) gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, this.atlas!.levels[lod]!.length / 13);
@@ -1867,8 +1874,7 @@ export class DetailRenderer {
       this.rankedLabels = layout.slots.filter(x => x.node !== ego); this.moreAt = layout.more;
       this.rankedKey = [lod, this.display, this.fit, this.width, this.height, this.lensRevision];
       this.overlay.className = 'graph-ng-overlay' + (v.labelPlates ? ' graph-ng-plates' : '');
-      const pool = (list: HTMLElement[], count: number, cls: string) => { while (list.length > count) list.pop()!.remove(); while (list.length < count) list.push(this.overlay.appendChild(el('div', '', cls))); };
-      pool(this.tierLabels, this.rankedLabels.length, ''); pool(this.tierLeaders, this.rankedLabels.filter(x => x.leader).length, 'graph-ng-leader');
+      elementPool(this.overlay, this.tierLabels, this.rankedLabels.length, ''); elementPool(this.overlay, this.tierLeaders, this.rankedLabels.filter(x => x.leader).length, 'graph-ng-leader');
       let j = 0;
       this.rankedLabels.forEach(({ node: n, rank, leader }, i) => {
         const el = this.tierLabels[i]!, full = this.name(n); el.className = 'graph-ng-focus-label graph-ng-tier-' + rank; el.style.font = tierFont(rank, s.labelSize, tier, this.theme.font); el.textContent = text(n, rank);
@@ -1881,18 +1887,18 @@ export class DetailRenderer {
         b.style.font = tierFont(1, s.labelSize, tier, this.theme.font);
       }
     }
-    if (!this.rankedLabels.length) { while (this.tierLabels.length) this.tierLabels.pop()!.remove(); while (this.tierLeaders.length) this.tierLeaders.pop()!.remove(); }
+    if (!this.rankedLabels.length) { elementPool(this.overlay, this.tierLabels, 0, ''); elementPool(this.overlay, this.tierLeaders, 0, ''); }
     let j = 0, shown = 0;
     this.rankedLabels.forEach(({ node: n, rank, dx, dy, w, h, leader }, i) => {
-      const el = this.tierLabels[i]!, p = this.screenPoint(n), x = leader ? p.x + dx : p.x + radius(n) + 4, y = leader ? p.y + dy : p.y; el.hidden = this.reducedCanvas && !this.paintedDots.has(n) || !!this.carrierCount && !this.carrierShown(n, ink, focus) || under(x, y - h / 2, w, h) || under(p.x, p.y); if (!el.hidden) { taken.push([x, y - h / 2, w, h]); shown += +(rank === 1); } el.style.opacity = String(focus); el.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px) translateY(-50%)`;
-      if (leader) { const line = this.tierLeaders[j++]!; line.hidden = el.hidden; line.style.opacity = String(focus); line.style.transform = `translate(${Math.round(p.x + leader[0])}px, ${Math.round(p.y + leader[1])}px) rotate(${Math.atan2(leader[3] - leader[1], leader[2] - leader[0])}rad)`; }
+      const el = this.tierLabels[i]!, p = this.screenPoint(n), x = leader ? p.x + dx : p.x + radius(n) + 4, y = leader ? p.y + dy : p.y; el.hidden = this.reducedCanvas && !this.paintedDots.has(n) || !!this.carrierCount && !this.carrierShown(n, ink, focus) || under(x, y - h / 2, w, h) || under(p.x, p.y); if (!el.hidden) { taken.push([x, y - h / 2, w, h]); shown += +(rank === 1); } el.style.opacity = String(focus); el.style.transform = translate(x, y) + ' translateY(-50%)';
+      if (leader) { const line = this.tierLeaders[j++]!; line.hidden = el.hidden; line.style.opacity = String(focus); line.style.transform = translate(p.x + leader[0], p.y + leader[1]) + ` rotate(${Math.atan2(leader[3] - leader[1], leader[2] - leader[0])}rad)`; }
     });
     if (this.moreButton) {
       // "+N more" counts the direct connections without a label actually shown this frame.
       const b = this.moreButton, rest = this.moreTotal - shown, text = `+${rest} more`;
       if (b.textContent !== text || this.moreFor !== ego) { this.moreFor = ego; b.textContent = text; b.setAttribute('aria-label', `Show ${plural(rest, 'more direct connection')} for ${ego >= 0 ? this.name(ego) : ''}`); }
       const at = this.moreAt, p = ego >= 0 ? this.screenPoint(ego) : { x: 0, y: 0 }, [mw, mh] = this.moreSize, [mx, my] = insetLabel(p.x + (at?.dx ?? 0), p.y + (at?.dy ?? 0) - mh! / 2, mw!, mh!, this.width - this.toolsInset, this.height), show = rest > 0 && !!at && ego >= 0 && focus > 0 && !under(mx!, my!, mw, mh); b.hidden = !show;
-      if (show) { taken.push([mx!, my!, mw!, mh!]); b.style.opacity = String(focus); b.style.transform = `translate(${Math.round(mx!)}px, ${Math.round(my! + mh! / 2)}px) translateY(-50%)`; }
+      if (show) { taken.push([mx!, my!, mw!, mh!]); b.style.opacity = String(focus); b.style.transform = translate(mx!, my! + mh! / 2) + ' translateY(-50%)'; }
     }
     if (node >= 0) {
       // Right, left, above, then below the dot (centred, nudged into view). Never under the card or a
@@ -1900,7 +1906,7 @@ export class DetailRenderer {
       const p = this.screenPoint(node), [, w, h] = this.hoverBox, gap = radius(node) + 6, mid = p.x - w / 2;
       const spots = [[p.x + gap, p.y - 10], [p.x - gap - w, p.y - 10], [mid, p.y - gap - h], [mid, p.y + gap]].map(([x, y]) => insetLabel(x!, y!, w, h, this.width - this.toolsInset, this.height)).filter(([x, y]) => !under(x!, y!, w, h));
       const at = spots.find(([x, y]) => !taken.some(b => overlapsBox(x!, y!, w, h, b))) ?? spots[0];
-      hover.hidden = !at || !!this.carrierCount && !this.carrierShown(node, ink, focus); if (at) taken.push([at[0]!, at[1]!, w, h]); if (at) hover.style.transform = `translate(${Math.round(at[0]!)}px, ${Math.round(at[1]!)}px)`;
+      hover.hidden = !at || !!this.carrierCount && !this.carrierShown(node, ink, focus); if (at) taken.push([at[0]!, at[1]!, w, h]); if (at) hover.style.transform = translate(at[0]!, at[1]!);
     }
     }
     this.placePath(radius, focus);
@@ -1914,7 +1920,7 @@ export class DetailRenderer {
       for (let k = 0; k < placed.length; k++) { const [px, py, ph] = placed[k]!; if (Math.abs(px - x) < half + ph && Math.abs(py - y) < line) { y = py + line + 2; k = -1; } }
       // Placed labels, "+N more" and the hover label above keep their place: a hub label never lands on them.
       // Visibility, not `hidden`: a covered label keeps its measured size, so it cannot flicker.
-      el.style.visibility = under(x - half, y, 2 * half, line) || taken.some(b => overlapsBox(x - half, y, 2 * half, line, b)) ? 'hidden' : ''; placed.push([x, y, half]); el.style.transform = `translate(-50%, 0) translate(${Math.round(x)}px, ${Math.round(y)}px)`;
+      el.style.visibility = under(x - half, y, 2 * half, line) || taken.some(b => overlapsBox(x - half, y, 2 * half, line, b)) ? 'hidden' : ''; placed.push([x, y, half]); el.style.transform = 'translate(-50%, 0) ' + translate(x, y);
     });
   }
   /** Keep the selection neighbourhood independent of highlight focus. Only the bounded
@@ -2013,7 +2019,7 @@ export class DetailRenderer {
     const [right, bottom] = this.cardInset(), pips = ids.length ? offscreenPips(ids, this.pipXY, this.width - right, this.height - bottom, PIP_INSET) : [];
     this.pipEls.forEach((el, i) => {
       const pip = pips[i]; el.hidden = !pip || !labelInView(pip.x - 16, pip.y - 16, 32, 32, this.width - right, this.height - bottom); if (el.hidden || !pip) return;
-      this.pipTargets[i] = pip.node; el.style.transform = `translate(${Math.round(pip.x - 16)}px, ${Math.round(pip.y - 16)}px)`; el.style.opacity = String(focus);
+      this.pipTargets[i] = pip.node; el.style.transform = translate(pip.x - 16, pip.y - 16); el.style.opacity = String(focus);
       const [arrow, count] = this.pipParts[i]!; arrow.style.transform = `rotate(${pip.sector * 45}deg)`;
       const text = pip.count > 999 ? '999+' : String(pip.count), label = `${pip.count.toLocaleString()} direct connection${pip.count === 1 ? '' : 's'} ${PIP_DIRECTIONS[pip.sector]}. Go to the nearest.`;
       if (count.textContent !== text) count.textContent = text;
@@ -2024,7 +2030,7 @@ export class DetailRenderer {
     if (r && ego >= 0) {
       const t = Math.min(1, (nowMs() - r.start) / RIPPLE_MS), e = 1 - (1 - t) ** 3, p = this.screenPoint(ego), from = this.drawnRadius(ego, true, focus);
       const size = from + (Math.min(Math.hypot(this.width, this.height) / 2, r.reach * this.scale) - from) * e;
-      Object.assign(this.rippleEl.style, { width: `${2 * size}px`, height: `${2 * size}px`, transform: `translate(${Math.round(p.x - size)}px, ${Math.round(p.y - size)}px)`, opacity: String(.9 * (1 - t)) });
+      Object.assign(this.rippleEl.style, { width: `${2 * size}px`, height: `${2 * size}px`, transform: translate(p.x - size, p.y - size), opacity: String(.9 * (1 - t)) });
     }
   }
   /** Dock the card to the view's right edge (a fixed side panel the camera never moves), or a bottom
@@ -2046,8 +2052,8 @@ export class DetailRenderer {
     if (n < 0 || !this.filterVisible[n]) { ring.hidden = line.hidden = true; return changed; }
     const q = this.screenPoint(n), x = Math.max(8, Math.min(w - 8, q.x)), y = Math.max(8, Math.min(h - 8, q.y)), [rx, ry, rw, rh] = this.cardRect;
     const ax = Math.max(rx!, Math.min(rx! + rw!, x)), ay = Math.max(ry!, Math.min(ry! + rh!, y)), length = Math.hypot(x - ax, y - ay);
-    ring.hidden = false; ring.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px) translate(-50%, -50%)`;
-    line.hidden = length < 4; line.style.width = `${Math.round(length)}px`; line.style.transform = `translate(${Math.round(ax)}px, ${Math.round(ay)}px) rotate(${Math.atan2(y - ay, x - ax)}rad)`;
+    ring.hidden = false; ring.style.transform = translate(x, y) + ' translate(-50%, -50%)';
+    line.hidden = length < 4; line.style.width = `${Math.round(length)}px`; line.style.transform = translate(ax, ay) + ` rotate(${Math.atan2(y - ay, x - ax)}rad)`;
     return changed;
   }
   private inkRank(rank: number) { return (rank & ~0xffffff) | (this.canvasInk?.ranks.get(rank & 0xffffff) ?? (rank & 0xffffff)); }
@@ -2224,15 +2230,15 @@ export class DetailRenderer {
       if (!mark) continue;
       const [fill, ring, band, contrast] = mark, r = this.drawnRadius(n, hot, focus, radius, budget);
       if (this.reducedCanvas) { const sx = x(n), sy = y(n), pad = r * 2 + 2; if (sx < -pad || sy < -pad || sx > this.width + pad || sy > this.height + pad) continue; this.paintedDots.add(n); }
-      ctx.globalAlpha = fill; ctx.fillStyle = ctx.strokeStyle = hot ? `rgb(${p[16]},${p[17]},${p[18]})` : `rgb(${c[k]},${c[k + 1]},${c[k + 2]})`; ctx.beginPath(); ctx.arc(x(n), y(n), r, 0, Math.PI * 2); ctx.fill();
+      ctx.globalAlpha = fill; ctx.fillStyle = ctx.strokeStyle = hot ? colorCss(p, 16) : colorCss(c, k); ctx.beginPath(); ctx.arc(x(n), y(n), r, 0, Math.PI * 2); ctx.fill();
       // The shader's outer ring band (1.1–1.34 radii) as one stroke.
-      if (ring) { ctx.globalAlpha = ring; ctx.lineWidth = r * .2; ctx.beginPath(); ctx.arc(x(n), y(n), r * 1.22, 0, Math.PI * 2); ctx.stroke(); }
+      if (ring) { ctx.globalAlpha = ring; ctx.lineWidth = r * .2; circle(ctx, x(n), y(n), r * 1.22); ctx.stroke(); }
       // Contrast rings in the text colour: direct band 1.07–1.25, focus outer band 1.49–1.65 radii.
-      if (band) { ctx.globalAlpha = contrast; ctx.strokeStyle = this.theme.text; ctx.lineWidth = r * (n === this.focusNode ? .16 : .18); ctx.beginPath(); ctx.arc(x(n), y(n), r * band, 0, Math.PI * 2); ctx.stroke(); }
+      if (band) { ctx.globalAlpha = contrast; ctx.strokeStyle = this.theme.text; ctx.lineWidth = r * (n === this.focusNode ? .16 : .18); circle(ctx, x(n), y(n), r * band); ctx.stroke(); }
     }
     }
     ctx.globalAlpha = 1;
-    for (const h of this.hubs) { ctx.fillStyle = this.groupColor(h.group); ctx.beginPath(); ctx.arc((h.x - this.centerX) * this.scale + this.width / 2, (h.y - this.centerY) * this.scale + this.height / 2, h.radius, 0, Math.PI * 2); ctx.fill(); }
+    for (const h of this.hubs) { ctx.fillStyle = this.groupColor(h.group); circle(ctx, (h.x - this.centerX) * this.scale + this.width / 2, (h.y - this.centerY) * this.scale + this.height / 2, h.radius); ctx.fill(); }
     // The label shader's terms: zoom alpha, importance cut (degree rank), degree-weighted size, background outline.
     const lod = this.lodLevel(), fade = labelFade(s.nodeSize, s.labelRenderedSizeThreshold, this.camera.ratio, LABEL_RATIOS, s.visuals.labelFade && s.visuals.namePriority !== 'all', lod), nodes = this.atlas?.nodes[lod], scales = this.atlas?.scales[lod];
     ctx.textBaseline = 'top';

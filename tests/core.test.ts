@@ -1,6 +1,6 @@
 import { describe, test, expect } from 'bun:test';
 import { buildProjection, filterNodes, edgeVisibility, colorGroups, aggregate, storageBytes, NONE, type FactRow } from '../src/core/projection';
-import { canonical, digest, validateDeclaration, defaultDeclaration, validatePredicate } from '../src/core/declaration';
+import { canonical, digest, validateDeclaration, defaultDeclaration, validatePredicate, type GraphDeclaration } from '../src/core/declaration';
 import { runLayout, DEFAULT_LAYOUT } from '../src/core/layout';
 import { incrementalLayout, warmLayout, edgeKeys } from '../src/core/incremental';
 import { generationKey } from '../src/core/generation';
@@ -314,4 +314,298 @@ test('contractGroups preserves lexical pair ordering and directionality when gro
   expect(summary.projection.groupEdges[0]).toEqual(e);
   expect(summary.contributions).toBeUndefined();
   expect(summary.members).toBeUndefined();
+});
+
+describe('buildProjection binary-search identity/path collision boundaries', () => {
+  const inlineDecl = (): GraphDeclaration => ({
+    ...defaultDeclaration('p@1'),
+    identity: [{ key: 'id' }],
+    edges: [{ name: 'ref', kind: 'inline', key: 'ref', type: 'ref' }],
+  });
+
+  test('empty input, single-row input, self-path identity, and out-of-range/unmatched IDs are never falsely quarantined', () => {
+    const decl = inlineDecl();
+    const empty = buildProjection([], decl);
+    expect(empty.paths).toEqual([]);
+    expect(empty.identities).toEqual([]);
+    expect(empty.quarantined).toEqual([]);
+    expect(empty.source.length).toBe(0);
+    expect(empty.unresolved).toBe(0);
+    expect(Object.keys(empty.dropped!)).toEqual([]);
+
+    const singleCustom = buildProjection([{ path: 'm.md', properties: { id: 'a' } }], decl);
+    expect(singleCustom.paths).toEqual(['m.md']);
+    expect(singleCustom.identities).toEqual(['a']);
+    expect(singleCustom.quarantined).toEqual([]);
+
+    const singleSelf = buildProjection([{ path: 'm.md', properties: { id: 'm.md' } }], decl);
+    expect(singleSelf.paths).toEqual(['m.md']);
+    expect(singleSelf.identities).toEqual(['m.md']);
+    expect(singleSelf.quarantined).toEqual([]);
+
+    // Unsorted input covering < minPath, > maxPath, interior non-path ID, and self-path ID.
+    const multi = buildProjection([
+      { path: 'y/four.md', properties: { id: 'z/after.md', ref: 'a/before.md' } },
+      { path: 'm/two.md', properties: { id: 'm/two.md' } },
+      { path: 'b/one.md', properties: { id: 'a/before.md', ref: 'm/two.md' } },
+      { path: 'm/three.md', properties: { id: 'm/missing.md' } },
+    ], decl);
+    expect(multi.quarantined).toEqual([]);
+    expect(multi.paths).toEqual(['b/one.md', 'm/three.md', 'm/two.md', 'y/four.md']);
+    expect(multi.identities).toEqual(['a/before.md', 'm/missing.md', 'm/two.md', 'z/after.md']);
+    expect(multi.source.length).toBe(2);
+    expect(multi.unresolved).toBe(0);
+  });
+
+  test('declared identity matching minPath or maxPath quarantines both rows regardless of input order', () => {
+    const decl = inlineDecl();
+    const minHit = buildProjection([
+      { path: 'z/last.md', properties: { id: 'a/first.md' } },
+      { path: 'm/mid.md', properties: { id: 'mid' } },
+      { path: 'a/first.md', properties: { id: 'first' } },
+    ], decl);
+    expect(minHit.quarantined).toEqual([
+      { path: 'a/first.md', id: 'first' },
+      { path: 'z/last.md', id: 'a/first.md' },
+    ]);
+    expect(minHit.paths).toEqual(['m/mid.md']);
+    expect(minHit.identities).toEqual(['mid']);
+
+    const maxHit = buildProjection([
+      { path: 'z/last.md', properties: { id: 'last' } },
+      { path: 'a/first.md', properties: { id: 'z/last.md' } },
+      { path: 'm/mid.md', properties: { id: 'mid' } },
+    ], decl);
+    expect(maxHit.quarantined).toEqual([
+      { path: 'a/first.md', id: 'z/last.md' },
+      { path: 'z/last.md', id: 'last' },
+    ]);
+    expect(maxHit.paths).toEqual(['m/mid.md']);
+    expect(maxHit.identities).toEqual(['mid']);
+
+    // Self-path identity on one row still collides when a second row claims that same path as its ID.
+    const selfVsOther = buildProjection([
+      { path: 'a.md', properties: { id: 'a.md' } },
+      { path: 'b.md', properties: { id: 'a.md' } },
+      { path: 'c.md', properties: { id: 'c' } },
+    ], decl);
+    expect(selfVsOther.quarantined).toEqual([
+      { path: 'a.md', id: 'a.md' },
+      { path: 'b.md', id: 'a.md' },
+    ]);
+    expect(selfVsOther.paths).toEqual(['c.md']);
+  });
+
+  test('interior path collision quarantines both rows and tallies all excluded edges', () => {
+    const decl: GraphDeclaration = {
+      ...defaultDeclaration('p@1'),
+      identity: [{ key: 'id' }],
+      edges: [
+        { name: 'rel', kind: 'reified', sourceProperty: 's', targetProperty: 't', type: 'rel' },
+        { name: 'see', kind: 'inline', key: 'see', type: 'see' },
+        { name: 'links', kind: 'producer', producer: 'p@1', type: 'link' },
+      ],
+    };
+    const p = buildProjection([
+      { path: 'e.md', properties: { id: 'e' } },
+      { path: 'c.md', properties: { id: 'mid-id', s: 'a', t: 'e', see: ['a', 'e'] }, links: { 'p@1': ['a.md', 'e.md'] } },
+      { path: 'a.md', properties: { id: 'a', see: ['c.md', 'mid-id'] }, links: { 'p@1': ['c.md', 'e.md'] } },
+      { path: 'd.md', properties: { id: 'd' } },
+      { path: 'b.md', properties: { id: 'c.md', see: 'e.md' }, links: { 'p@1': ['e.md'] } },
+    ], decl);
+    expect(p.quarantined).toEqual([
+      { path: 'b.md', id: 'c.md' },
+      { path: 'c.md', id: 'mid-id' },
+    ]);
+    expect(p.paths).toEqual(['a.md', 'd.md', 'e.md']);
+    expect(p.dropped!.rel).toEqual({ drawn: 0, missing: 0, excluded: 1, lines: 0 });
+    expect(p.dropped!.see).toEqual({ drawn: 0, missing: 0, excluded: 5, lines: 0 });
+    expect(p.dropped!.links).toEqual({ drawn: 1, missing: 0, excluded: 4, lines: 0 });
+    expect(p.unresolved).toBe(3);
+    expect(p.missed).toEqual([]);
+    expect(p.source.length).toBe(1);
+  });
+
+  test('duplicate paths are rejected in both sorted and unsorted inputs', () => {
+    const decl = inlineDecl();
+    expect(() => buildProjection([
+      { path: 'a.md', properties: { id: '1' } },
+      { path: 'a.md', properties: { id: '2' } },
+    ], decl)).toThrow('Duplicate path: a.md');
+    expect(() => buildProjection([
+      { path: 'b.md', properties: { id: '1' } },
+      { path: 'a.md', properties: { id: '2' } },
+      { path: 'b.md', properties: { id: '3' } },
+    ], decl)).toThrow('Duplicate path: b.md');
+  });
+});
+
+describe('lazy carriers Set and miss() precedence', () => {
+  test('unresolved edges to carrier path and declared ID tally as lines under reifiedAsNodes: false and resolve/differ under true', () => {
+    const baseDecl: GraphDeclaration = {
+      ...defaultDeclaration('p@1'),
+      identity: [{ key: 'id' }],
+      edges: [
+        { name: 'rel', kind: 'reified', sourceProperty: 's', targetProperty: 't', type: 'rel' },
+        { name: 'see', kind: 'inline', key: 'see', type: 'see' },
+        { name: 'links', kind: 'producer', producer: 'p@1', type: 'link' },
+      ],
+    };
+    const input: FactRow[] = [
+      { path: 'a.md', properties: { id: 'a', see: ['edges/r1.md', 'rel-1', 'ghost-inline'] }, links: { 'p@1': ['edges/r1.md', 'rel-1', 'ghost.md'] } },
+      { path: 'b.md', properties: { id: 'b' } },
+      { path: 'edges/r1.md', properties: { id: 'rel-1', s: 'a', t: 'b', see: 'b' }, links: { 'p@1': ['b.md'] } },
+      { path: 'edges/meta.md', properties: { id: 'meta-1', s: 'rel-1', t: 'edges/r1.md' } },
+    ];
+
+    const asLines = buildProjection(input, { ...baseDecl, display: { reifiedAsNodes: false } });
+    expect(asLines.paths).toEqual(['a.md', 'b.md']);
+    expect(asLines.source.length).toBe(1);
+    expect(asLines.unresolved).toBe(7);
+    expect(asLines.dropped!.rel).toEqual({ drawn: 1, missing: 0, excluded: 0, lines: 1 });
+    expect(asLines.dropped!.see).toEqual({ drawn: 0, missing: 1, excluded: 0, lines: 3 });
+    expect(asLines.dropped!.links).toEqual({ drawn: 0, missing: 1, excluded: 0, lines: 3 });
+    expect(asLines.missed).toEqual([
+      ['see', 'a.md', 'ghost-inline'],
+      ['links', 'a.md', 'ghost.md'],
+    ]);
+
+    const asNodes = buildProjection(input, { ...baseDecl, display: { reifiedAsNodes: true } });
+    expect(asNodes.paths).toEqual(['a.md', 'b.md', 'edges/meta.md', 'edges/r1.md']);
+    expect(asNodes.source.length).toBe(9);
+    expect(asNodes.unresolved).toBe(3);
+    expect(asNodes.dropped!.rel).toEqual({ drawn: 2, missing: 0, excluded: 0, lines: 0 });
+    expect(asNodes.dropped!.see).toEqual({ drawn: 3, missing: 1, excluded: 0, lines: 0 });
+    // Producer links index node paths only; under reifiedAsNodes: true, declared carrier ID is not added to carriers, so 'rel-1' is missing rather than lines.
+    expect(asNodes.dropped!.links).toEqual({ drawn: 2, missing: 2, excluded: 0, lines: 0 });
+    expect(asNodes.missed).toEqual([
+      ['see', 'a.md', 'ghost-inline'],
+      ['links', 'a.md', 'ghost.md'],
+      ['links', 'a.md', 'rel-1'],
+    ]);
+  });
+
+  test('miss() prioritizes gone (quarantined) over carriers, and carriers over missing', () => {
+    const decl: GraphDeclaration = {
+      ...defaultDeclaration('p@1'),
+      identity: [{ key: 'id' }],
+      display: { reifiedAsNodes: false },
+      edges: [
+        { name: 'rel', kind: 'reified', sourceProperty: 's', targetProperty: 't', type: 'rel' },
+        { name: 'see', kind: 'inline', key: 'see', type: 'see' },
+      ],
+    };
+    const p = buildProjection([
+      { path: 'a.md', properties: { id: 'a', see: ['dup', 'r1', 'edges/r1.md', 'nowhere'] } },
+      { path: 'b.md', properties: { id: 'b' } },
+      { path: 'd1.md', properties: { id: 'dup' } },
+      { path: 'd2.md', properties: { id: 'dup' } },
+      { path: 'edges/r1.md', properties: { id: 'r1', s: 'a', t: 'b' } },
+      { path: 'edges/gone-and-carrier.md', properties: { id: 'gc', s: 'dup', t: 'r1' } },
+      { path: 'edges/carrier-and-missing.md', properties: { id: 'cm', s: 'nowhere', t: 'edges/r1.md' } },
+      { path: 'edges/gone-and-missing.md', properties: { id: 'gm', s: 'd1.md', t: 'nowhere' } },
+      { path: 'edges/only-missing.md', properties: { id: 'om', s: 'a', t: 'nowhere' } },
+    ], decl);
+    expect(p.quarantined).toEqual([
+      { path: 'd1.md', id: 'dup' },
+      { path: 'd2.md', id: 'dup' },
+    ]);
+    expect(p.dropped!.rel).toEqual({ drawn: 1, missing: 1, excluded: 2, lines: 1 });
+    expect(p.dropped!.see).toEqual({ drawn: 0, missing: 1, excluded: 1, lines: 2 });
+    expect(p.unresolved).toBe(8);
+    expect(p.missed).toEqual([
+      ['see', 'a.md', 'nowhere'],
+      ['rel', 'edges/only-missing.md', 'nowhere'],
+    ]);
+    expect(p.ruleNotes).toEqual({ rel: 5 });
+  });
+});
+
+describe('hoisted emitPair/emitRef and edgeStats across multi-rule declarations', () => {
+  test('mixes reified (single/array, tint, typeProperty), inline (single/array), and unsorted producer rules with exact stats and order', () => {
+    const decl: GraphDeclaration = {
+      ...defaultDeclaration('p@1'),
+      identity: [{ key: 'id' }],
+      display: { reifiedAsNodes: false },
+      edges: [
+        { name: 'tinted_rel', kind: 'reified', sourceProperty: 'src', targetProperty: 'dst', typeProperty: 'kind', type: 'fallback-kind', highlight: 'tint' },
+        { name: 'plain_rel', kind: 'reified', sourceProperty: 'from', targetProperty: 'to', type: 'plain-type' },
+        { name: 'unused_reified', kind: 'reified', sourceProperty: 'u_s', targetProperty: 'u_t', type: 'unused' },
+        { name: 'inline_rel', kind: 'inline', key: 'refs', type: 'inline-edge' },
+        { name: 'unused_inline', kind: 'inline', key: 'never_present', type: 'unused-inline' },
+        { name: 'prod_links', kind: 'producer', producer: 'p@1', type: 'wiki-link' },
+        { name: 'unused_prod', kind: 'producer', producer: 'other@1', type: 'unused-prod' },
+      ],
+    };
+    const unsortedLinks = ['c.md', 'b.md', 'missing.md'];
+    const input: FactRow[] = [
+      { path: 'a.md', properties: { id: 'a', refs: 'b' }, links: { 'p@1': unsortedLinks } },
+      { path: 'b.md', properties: { id: 'b', refs: ['c', 'r-single', 'missing-inline'] }, links: { 'p@1': ['a.md'] } },
+      { path: 'c.md', properties: { id: 'c' } },
+      { path: 'r1.md', properties: { id: 'r-single', src: 'a', dst: 'b', kind: 'custom-single', refs: 'a' } },
+      { path: 'r2.md', properties: { id: 'r-multi', src: ['a', 'b'], dst: ['c', 'missing-dst'], kind: ['custom-arr', 'ignored-second'] } },
+      { path: 'r3.md', properties: { id: 'r-plain', from: 'b', to: 'a' } },
+      { path: 'r4.md', properties: { id: 'r-dual', src: 'c', dst: 'a', from: 'c', to: 'b' } },
+    ];
+    const p = buildProjection(input, decl);
+
+    // Input producer links must not be mutated in place.
+    expect(unsortedLinks).toEqual(['c.md', 'b.md', 'missing.md']);
+
+    // Rules with 0 events are omitted from dropped.
+    expect(Object.keys(p.dropped!).sort()).toEqual(['inline_rel', 'plain_rel', 'prod_links', 'tinted_rel']);
+    expect(p.dropped!.tinted_rel).toEqual({ drawn: 4, missing: 2, excluded: 0, lines: 0 });
+    expect(p.dropped!.plain_rel).toEqual({ drawn: 2, missing: 0, excluded: 0, lines: 0 });
+    expect(p.dropped!.inline_rel).toEqual({ drawn: 2, missing: 1, excluded: 0, lines: 2 });
+    expect(p.dropped!.prod_links).toEqual({ drawn: 3, missing: 1, excluded: 0, lines: 0 });
+    expect(p.unresolved).toBe(5);
+    expect(p.ruleNotes).toEqual({ tinted_rel: 3, plain_rel: 1 });
+    expect(p.tint).toEqual(new Uint8Array([0, 0, 0, 0, 0, 1, 1, 1, 0, 1, 0]));
+
+    const edges = Array.from(p.source, (s, i) => [
+      p.paths[s]!,
+      p.paths[p.target[i]!]!,
+      p.types[p.type[i]!]!,
+      p.carrier[i] === NONE ? null : p.carrierPaths[p.carrier[i]!]!,
+      p.tint![i]!,
+      p.rule![i]!,
+    ]);
+    expect(edges).toEqual([
+      ['a.md', 'b.md', 'inline-edge', null, 0, 3],
+      ['a.md', 'b.md', 'wiki-link', null, 0, 5],
+      ['a.md', 'c.md', 'wiki-link', null, 0, 5],
+      ['b.md', 'c.md', 'inline-edge', null, 0, 3],
+      ['b.md', 'a.md', 'wiki-link', null, 0, 5],
+      ['a.md', 'b.md', 'custom-single', 'r1.md', 1, 0],
+      ['a.md', 'c.md', 'custom-arr', 'r2.md', 1, 0],
+      ['b.md', 'c.md', 'custom-arr', 'r2.md', 1, 0],
+      ['b.md', 'a.md', 'plain-type', 'r3.md', 0, 1],
+      ['c.md', 'a.md', 'fallback-kind', 'r4.md', 1, 0],
+      ['c.md', 'b.md', 'plain-type', 'r4.md', 0, 1],
+    ]);
+
+    // Deterministic regardless of input row order or link order.
+    const reordered = [...input].reverse().map(row => row.path === 'a.md' ? { ...row, links: { 'p@1': ['missing.md', 'c.md', 'b.md'] } } : row);
+    expect(buildProjection(reordered, decl)).toEqual(p);
+
+    // Without any highlighted rule, tint column is omitted.
+    const noTintDecl: GraphDeclaration = {
+      ...decl,
+      edges: decl.edges.map(e => e.kind === 'reified' ? { ...e, highlight: undefined } : e),
+    };
+    expect(buildProjection(input, noTintDecl).tint).toBeUndefined();
+
+    // With quarantined rows present, excluded counts accumulate per rule alongside drawn/missing/lines.
+    const withQuarantine = buildProjection([
+      ...input.map(row => row.path === 'a.md' ? { ...row, properties: { ...row.properties, refs: ['b', 'dup'] } } : row),
+      { path: 'q1.md', properties: { id: 'dup', refs: 'a' }, links: { 'p@1': ['b.md'] } },
+      { path: 'q2.md', properties: { id: 'dup', from: 'a', to: 'b' } },
+      { path: 'r5.md', properties: { id: 'r-ex', src: 'dup', dst: 'a' } },
+    ], decl);
+    expect(withQuarantine.dropped!.tinted_rel).toEqual({ drawn: 4, missing: 2, excluded: 1, lines: 0 });
+    expect(withQuarantine.dropped!.plain_rel).toEqual({ drawn: 2, missing: 0, excluded: 1, lines: 0 });
+    expect(withQuarantine.dropped!.inline_rel).toEqual({ drawn: 2, missing: 1, excluded: 2, lines: 2 });
+    expect(withQuarantine.dropped!.prod_links).toEqual({ drawn: 3, missing: 1, excluded: 1, lines: 0 });
+    expect(Object.hasOwn(withQuarantine.dropped!, 'unused_reified')).toBe(false);
+  });
 });
