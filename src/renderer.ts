@@ -56,65 +56,65 @@ export class GroupRenderer implements Renderer {
   };
   private leave = () => { this.tooltip.textContent = ''; };
   private draw() {
-    const w = this.canvas.clientWidth, h = this.container.clientHeight;
+    const w = this.canvas.clientWidth, h = this.container.clientHeight, s = this.s, groups = this.p.groups;
     if (!w || !h) return;
     const dpr = window.devicePixelRatio || 1;
     this.canvas.width = w * dpr; this.canvas.height = h * dpr; this.canvas.style.height = `${h}px`;
     const ctx = this.canvas.getContext('2d'); if (!ctx) { this.container.textContent = 'Canvas unavailable. Use group member lists.'; return; }
-    ctx.scale(dpr, dpr); ctx.fillStyle = this.s.backgroundColor; ctx.fillRect(0, 0, w, h);
+    ctx.scale(dpr, dpr); ctx.fillStyle = s.backgroundColor; ctx.fillRect(0, 0, w, h);
     this.nodes.clear(); this.edges = []; this.radii.clear();
     // Bubble area follows member count, with a minimum visible/clickable mark.
-    const columns = Math.min(this.p.groups.length, Math.max(1, Math.floor(w / 170))), rows = Math.ceil(this.p.groups.length / columns);
-    const cellHeight = Math.max(1, (h - 180) / Math.max(1, rows)), maxRadius = Math.max(5, Math.min(this.s.groupRadius * 1.5, cellHeight / 2 - this.s.labelSize * 2));
-    for (const g of this.p.groups) this.radii.set(g.id, Math.max(5, maxRadius * Math.sqrt(g.count / Math.max(1, this.largest))));
-    const fills = new Map(this.p.groups.map(g => [g.id, this.groupColors[this.s.declaration.colors.findIndex(c => c.name === g.label)] ?? this.colorOf?.(g.id) ?? this.s.groupColor]));
-    const bg = this.s.backgroundColor, dark = /^#/.test(bg) ? Number.parseInt(bg.slice(1, 3), 16) + Number.parseInt(bg.slice(3, 5), 16) + Number.parseInt(bg.slice(5, 7), 16) < 384 : true;
-    this.p.groups.forEach((g, i) => {
-      this.nodes.set(g.id, { x: (i % columns + 0.5) * w / columns, y: 72 + (Math.floor(i / columns) + 0.5) * cellHeight - this.s.labelSize });
+    const columns = Math.min(groups.length, Math.max(1, Math.floor(w / 170))), rows = Math.ceil(groups.length / columns);
+    const cellHeight = Math.max(1, (h - 180) / Math.max(1, rows)), maxRadius = Math.max(5, Math.min(s.groupRadius * 1.5, cellHeight / 2 - s.labelSize * 2));
+    for (const g of groups) this.radii.set(g.id, Math.max(5, maxRadius * Math.sqrt(g.count / Math.max(1, this.largest))));
+    const fills = new Map(groups.map(g => [g.id, this.groupColors[s.declaration.colors.findIndex(c => c.name === g.label)] ?? this.colorOf?.(g.id) ?? s.groupColor]));
+    const bg = s.backgroundColor, dark = /^#/.test(bg) ? Number.parseInt(bg.slice(1, 3), 16) + Number.parseInt(bg.slice(3, 5), 16) + Number.parseInt(bg.slice(5, 7), 16) < 384 : true;
+    groups.forEach((g, i) => {
+      this.nodes.set(g.id, { x: (i % columns + 0.5) * w / columns, y: 72 + (Math.floor(i / columns) + 0.5) * cellHeight - s.labelSize });
     });
-    const reserved = [...this.nodes.values()].map(p => ({ x: p.x - this.s.groupRadius - 4, y: p.y - this.s.groupRadius - 4, w: this.s.groupRadius * 2 + 8, h: this.s.groupRadius * 2 + this.s.labelSize * 3 + 12 }));
+    const reserved = [...this.nodes.values()].map(p => ({ x: p.x - s.groupRadius - 4, y: p.y - s.groupRadius - 4, w: s.groupRadius * 2 + 8, h: s.groupRadius * 2 + s.labelSize * 3 + 12 }));
     const edgeLabels: { text: string; x: number; box: { x: number; y: number; w: number; h: number } }[] = [];
     for (const edge of this.p.groupEdges) {
       const a = this.nodes.get(edge.a), b = this.nodes.get(edge.b); if (!a || !b) continue;
       const weight = Object.values(edge.typeCounts).reduce((x, y) => x + y, 0), points: Point[] = [];
-      const cx = (a.x + b.x) / 2 - (b.y - a.y) / this.s.groupCurveDivisor, cy = (a.y + b.y) / 2 + (b.x - a.x) / this.s.groupCurveDivisor;
+      const cx = (a.x + b.x) / 2 - (b.y - a.y) / s.groupCurveDivisor, cy = (a.y + b.y) / 2 + (b.x - a.x) / s.groupCurveDivisor;
       ctx.beginPath();
-      for (let j = 0; j <= this.s.groupCurveSamples; j++) { const t = j / this.s.groupCurveSamples; const p = edge.a === edge.b ? { x: a.x + Math.sin(t * Math.PI * 2) * this.s.groupRadius * this.s.groupLoopScale, y: a.y - this.s.groupRadius + (Math.cos(t * Math.PI * 2) - 1) * this.s.groupRadius } : { x: (1 - t) ** 2 * a.x + 2 * (1 - t) * t * cx + t * t * b.x, y: (1 - t) ** 2 * a.y + 2 * (1 - t) * t * cy + t * t * b.y }; points.push(p); if (!j) ctx.moveTo(p.x, p.y); else ctx.lineTo(p.x, p.y); }
+      for (let j = 0; j <= s.groupCurveSamples; j++) { const t = j / s.groupCurveSamples; const p = edge.a === edge.b ? { x: a.x + Math.sin(t * Math.PI * 2) * s.groupRadius * s.groupLoopScale, y: a.y - s.groupRadius + (Math.cos(t * Math.PI * 2) - 1) * s.groupRadius } : { x: (1 - t) ** 2 * a.x + 2 * (1 - t) * t * cx + t * t * b.x, y: (1 - t) ** 2 * a.y + 2 * (1 - t) * t * cy + t * t * b.y }; points.push(p); if (!j) ctx.moveTo(p.x, p.y); else ctx.lineTo(p.x, p.y); }
       // Endpoint-tinted, translucent relationship ribbons; counts stay in the label pass.
       const gradient = ctx.createLinearGradient(a.x, a.y, b.x, b.y); gradient.addColorStop(0, fills.get(edge.a)!); gradient.addColorStop(1, fills.get(edge.b)!);
-      ctx.globalAlpha = edgeAlpha(this.s.visuals, this.p.groupEdges.length, 1, false); ctx.strokeStyle = this.s.visuals.edgeColorMix > 0 ? gradient : this.s.edgeColor; ctx.lineWidth = this.s.edgeWidthScale * Math.max(1, Math.log2(weight + 1)); ctx.lineCap = 'round'; if (this.s.visuals.edgeOpacity > 0) ctx.stroke(); ctx.globalAlpha = 1;
-      ctx.font = `${this.s.labelSize}px sans-serif`; ctx.textAlign = 'center';
+      ctx.globalAlpha = edgeAlpha(s.visuals, this.p.groupEdges.length, 1, false); ctx.strokeStyle = s.visuals.edgeColorMix > 0 ? gradient : s.edgeColor; ctx.lineWidth = s.edgeWidthScale * Math.max(1, Math.log2(weight + 1)); ctx.lineCap = 'round'; if (s.visuals.edgeOpacity > 0) ctx.stroke(); ctx.globalAlpha = 1;
+      ctx.font = `${s.labelSize}px sans-serif`; ctx.textAlign = 'center';
       const label = weight.toLocaleString(), textWidth = ctx.measureText(label).width;
-      const candidates = [0.5, 0.35, 0.65, 0.2, 0.8].map(t => points[Math.floor(this.s.groupCurveSamples * t)]!);
+      const candidates = [0.5, 0.35, 0.65, 0.2, 0.8].map(t => points[Math.floor(s.groupCurveSamples * t)]!);
       for (const mid of candidates) {
-        const box = { x: mid.x - textWidth / 2 - 3, y: Math.max(3, mid.y - this.s.labelSize), w: textWidth + 6, h: this.s.labelSize + 5 };
+        const box = { x: mid.x - textWidth / 2 - 3, y: Math.max(3, mid.y - s.labelSize), w: textWidth + 6, h: s.labelSize + 5 };
         if (box.x < 0 || box.x + box.w > w || box.y + box.h > h || reserved.some(r => box.x < r.x + r.w && box.x + box.w > r.x && box.y < r.y + r.h && box.y + box.h > r.y)) continue;
         edgeLabels.push({ text: label, x: mid.x, box }); reserved.push(box); break;
       }
       this.edges.push({ edge, points });
     }
     // Labels are a separate final pass, so later paths cannot strike through earlier counts.
-    ctx.font = `${this.s.labelSize}px sans-serif`; ctx.textAlign = 'center';
-    for (const label of this.s.visuals.edgeOpacity > 0 ? edgeLabels : []) {
-      ctx.fillStyle = this.s.backgroundColor; ctx.fillRect(label.box.x, label.box.y, label.box.w, label.box.h);
-      ctx.fillStyle = this.s.textColor; ctx.fillText(label.text, label.x, label.box.y + this.s.labelSize);
+    ctx.font = `${s.labelSize}px sans-serif`; ctx.textAlign = 'center';
+    for (const label of s.visuals.edgeOpacity > 0 ? edgeLabels : []) {
+      ctx.fillStyle = s.backgroundColor; ctx.fillRect(label.box.x, label.box.y, label.box.w, label.box.h);
+      ctx.fillStyle = s.textColor; ctx.fillText(label.text, label.x, label.box.y + s.labelSize);
     }
-    for (const g of this.p.groups) {
-      const p = this.nodes.get(g.id)!;
-      const r = this.radii.get(g.id)!, fill = fills.get(g.id)!;
-      ctx.save(); if (dark && this.s.visuals.glow > 0) { ctx.shadowColor = fill; ctx.shadowBlur = 28 * this.s.visuals.glow; }
-      ctx.beginPath(); ctx.arc(p.x, p.y, r, 0, Math.PI * 2); ctx.fillStyle = fill; ctx.fill(); ctx.restore();
+    const arc = (x: number, y: number, rad: number) => { ctx.beginPath(); ctx.arc(x, y, rad, 0, Math.PI * 2); };
+    for (const g of groups) {
+      const p = this.nodes.get(g.id)!, r = this.radii.get(g.id)!, fill = fills.get(g.id)!;
+      ctx.save(); if (dark && s.visuals.glow > 0) { ctx.shadowColor = fill; ctx.shadowBlur = 28 * s.visuals.glow; }
+      arc(p.x, p.y, r); ctx.fillStyle = fill; ctx.fill(); ctx.restore();
       // The group of the focus you came from (Back to chip).
-      if (g.id === this.ring) { ctx.beginPath(); ctx.arc(p.x, p.y, r + 6, 0, Math.PI * 2); ctx.strokeStyle = this.s.textColor; ctx.lineWidth = 3; ctx.stroke(); }
-      ctx.beginPath(); ctx.arc(p.x, p.y, r - 1.5, 0, Math.PI * 2); ctx.strokeStyle = bg; ctx.globalAlpha = .35; ctx.lineWidth = 2; ctx.stroke(); ctx.globalAlpha = 1;
-      ctx.font = `600 ${this.s.labelSize}px sans-serif`; ctx.textAlign = 'center';
+      if (g.id === this.ring) { arc(p.x, p.y, r + 6); ctx.strokeStyle = s.textColor; ctx.lineWidth = 3; ctx.stroke(); }
+      arc(p.x, p.y, r - 1.5); ctx.strokeStyle = bg; ctx.globalAlpha = .35; ctx.lineWidth = 2; ctx.stroke(); ctx.globalAlpha = 1;
+      ctx.font = `600 ${s.labelSize}px sans-serif`; ctx.textAlign = 'center';
       const countLabel = `${g.count.toLocaleString()} members`, maxWidth = Math.min(220, w / Math.max(1, columns) - 16);
       const full = this.display(g.label); let title = full, length = Math.min(80, title.length);
       while (length > 2 && ctx.measureText(title).width > maxWidth) { length--; title = full.slice(0, Math.ceil(length / 2)) + '…' + full.slice(-Math.floor(length / 2)); }
       const labelWidth = Math.max(ctx.measureText(title).width, ctx.measureText(countLabel).width);
-      ctx.fillStyle = this.s.backgroundColor; ctx.fillRect(p.x - labelWidth / 2 - 4, p.y + maxRadius + 4, labelWidth + 8, this.s.labelSize * 3);
-      ctx.fillStyle = this.s.textColor; ctx.fillText(title, p.x, p.y + maxRadius + this.s.labelSize * 1.5);
-      ctx.font = `${this.s.labelSize}px sans-serif`; ctx.fillText(countLabel, p.x, p.y + maxRadius + this.s.labelSize * 2.8);
+      ctx.fillStyle = s.backgroundColor; ctx.fillRect(p.x - labelWidth / 2 - 4, p.y + maxRadius + 4, labelWidth + 8, s.labelSize * 3);
+      ctx.fillStyle = s.textColor; ctx.fillText(title, p.x, p.y + maxRadius + s.labelSize * 1.5);
+      ctx.font = `${s.labelSize}px sans-serif`; ctx.fillText(countLabel, p.x, p.y + maxRadius + s.labelSize * 2.8);
     }
   }
   dispose() { this.media.removeEventListener('change', this.refreshTheme); this.observer.disconnect(); this.canvas.removeEventListener('click', this.click); this.canvas.removeEventListener('mousemove', this.hover); this.canvas.removeEventListener('mouseleave', this.leave); this.canvas.width = this.canvas.height = 0; this.canvas.remove(); this.tooltip.remove(); }

@@ -63,7 +63,7 @@ export const MANGLED_PROPS = ['canvasEdgeTimer', 'prepareCanvasEdgeIndex', 'canv
   'partition', 'performanceControls', 'beginAttempt', 'memberGroupText', 'layoutActivity', 'permit', 'layoutOutcome',
   'arrangeNotes', 'charges', 'canvasNodes', 'saveDevice', 'refreshPerformance', 'performanceChanged', 'pruned',
   'setSourceIdentity', 'rememberLayout', 'forget', 'dropPartition', 'groupSource', 'prune', 'groupsAt',
-  'coordScratch', 'cameraSnapshot', 'clearViewState', 'vaultRefs', 'metaRefs', 'graphLeaves', 'vaultFile', 'groupsCallback', 'refreshLabels'];
+  'coordScratch', 'cameraSnapshot', 'clearViewState', 'vaultRefs', 'metaRefs', 'graphLeaves', 'vaultFile', 'groupsCallback', 'refreshLabels', 'renderOverride', 'dropDensity', 'hierarchyDown', 'canvasIndex', 'makeCanvasIndex', 'lensAnchor', 'lensBlend', 'pruneArtifacts', 'saveSettings', 'queueWrite'];
 export const mangleProps = new RegExp(`^#|^(?:${MANGLED_PROPS.join('|')})$`);
 
 /** Worker-bundle-only private member names that esbuild may shorten. Verified by

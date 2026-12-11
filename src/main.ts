@@ -39,7 +39,7 @@ declare const __LAYOUT_WORKER_SOURCE__: string;
 function requireLayout(current: () => boolean, phase = '') { if (!current()) die(`Layout generation changed${phase}`); }
 function cleanupFailure(error: unknown, phase: string, cleanup: unknown) { return new Error(`${error}; ${phase} failed: ${cleanup}. Saved-state recovery uncertain; retry saving before closing.`); }
 const physicsKey = (s: Settings) => canonical([s.layoutEngine, s.layout]);
-const VIEW = 'graph-ng', LAYOUT_FAILED = 'Layout update failed', QUICK_DRAFT = 'Quick start draft';
+const VIEW = 'graph-ng', LAYOUT_FAILED = 'Layout update failed', QUICK_DRAFT = 'Quick start draft', PNG_NEED_NOTES = 'Open Notes view to render a PNG.', NO_LOCAL_NOTE = 'The referenced note is not available locally.';
 interface Generation { key: string; identities: string[]; positions: number[]; producer: string; layoutHash?: string; edgeKeys?: string[] }
 interface Data { settings: Settings; generations: Record<string, Generation> }
 /** Assign `next[k]` where `live[k]` still equals `was[k]`, in place; returns the count of keys kept live. */
@@ -149,6 +149,7 @@ export default class GraphPlugin extends Plugin {
     this.factStore.paused = !await this.ensureDeviceNamespace();
     this.resetAdapter(); this.watchProperties();
     this.addCommand({ id: 'clear-saved-facts', name: 'Clear saved startup facts', callback: () => { void this.adapter.clearFacts().then(() => { new Notice('Saved facts cleared until next load.'); this.notify(); }, error => new Notice(`Saved facts could not be cleared: ${String(error)}`)); } });
+    this.addCommand({ id: 'render-high-res', name: 'Render high-res PNG', callback: () => { const leaf = this.app.workspace.getActiveViewOfType?.(GraphView) ?? (this.graphLeaves()[0]?.view as GraphView | undefined); if (leaf) leaf.renderHighRes(); else new Notice(PNG_NEED_NOTES); } });
     // Namespace creation acknowledges validated settings; other adoption requires explicit apply.
     this.registerEvent(this.app.vault.on('modify', file => { if (file.path === this.settings.projectionFile) this.notify(); }));
   }
@@ -284,49 +285,49 @@ export default class GraphPlugin extends Plugin {
   }
   /** Every write (explicit, coalesced, unload, cache migration) validates first; invalid
    * in-memory settings are refused with a notice and the last valid file stays on disk. */
+  private saveSettings(s = this.settings) { return this.saveData({ settings: settingsForSave(s) }); }
+  private queueWrite(run: () => Promise<void> | void) { return this.writes = this.writes.catch(() => {}).then(run); }
   save() {
     clearTimeout(this.saveTimer); this.saveTimer = undefined;
     try { settingsForSave(this.settings); } catch (e) { new Notice(`Graph NG did not save invalid settings: ${String(e)}`); return this.writes; }
-    this.writes = this.writes.catch(() => {}).then(() => this.saveData({ settings: settingsForSave(this.settings) }));
-    return this.writes;
+    return this.queueWrite(() => this.saveSettings());
   }
   /** Candidate writes share the ordinary save queue; nothing live changes before acknowledgement. */
   commitLayout(values: PhysicsValues, current: () => boolean, commit: (next: Settings) => void) {
-    this.writes = this.writes.catch(() => {}).then(async () => {
+    return this.queueWrite(async () => {
       requireLayout(current, ' before save');
       const next = physicsSettings(this.settings, values);
       if (next.layoutEngine === this.settings.layoutEngine && canonical(next.layout) === canonical(this.settings.layout)) { commit(next); return; }
       try {
-        await this.saveData({ settings: settingsForSave(next) });
+        await this.saveSettings(next);
         requireLayout(current, ' during save');
         const merged = physicsSettings(this.settings, values);
         commit(merged); this.settings.layout = merged.layout; this.settings.layoutEngine = merged.layoutEngine;
       } catch (error) {
         // A rejected host write can have side effects. Restore latest live settings,
         // never an old whole-settings snapshot, before allowing queued writes through.
-        try { await this.saveData({ settings: settingsForSave(this.settings) }); }
+        try { await this.saveSettings(); }
         catch (restore) { throw cleanupFailure(error, 'restoring saved settings also', restore); }
         throw error;
       }
     });
-    return this.writes;
   }
   /** Acknowledged candidate write: live settings change only after save and a current check. */
   /** `assign` adopts only candidate keys still equal to `was` (their value when the save began) and returns how many it left
    *  live; a live edit made during the save wins and is then persisted, never overwritten by the stale suggestion. */
   private commitCandidate(label: string, build: () => Settings, assign: (next: Settings, was: Settings) => number, current: () => boolean) {
-    this.writes = this.writes.catch(() => {}).then(async () => {
+    return this.queueWrite(async () => {
       if (!current()) die(`${label} view changed`);
       const was = structuredClone(this.settings);
       try {
-        await this.saveData({ settings: settingsForSave(build()) });
+        await this.saveSettings(build());
         if (!current()) die(`${label} view changed during save`);
-        if (assign(build(), was)) await this.saveData({ settings: settingsForSave(this.settings) });
+        if (assign(build(), was)) await this.saveSettings();
       } catch (error) {
-        try { await this.saveData({ settings: settingsForSave(this.settings) }); } catch { die(`${label} save failed; restoring saved settings also failed; storage recovery uncertain`); }
+        try { await this.saveSettings(); } catch { die(`${label} save failed; restoring saved settings also failed; storage recovery uncertain`); }
         throw error;
       }
-    }); return this.writes;
+    });
   }
   async commitPerformance(selected: ReadonlySet<PerformanceChoice>, never: boolean, current: () => boolean) {
     selected = new Set(selected);
@@ -348,7 +349,7 @@ export default class GraphPlugin extends Plugin {
   commitSavedView(saved: SavedView | null, expected: SavedView | null) {
     saved = saved && structuredClone(saved); expected = expected && structuredClone(expected);
     const name = saved?.name ?? expected?.name;
-    this.writes = this.writes.catch(() => {}).then(async () => {
+    return this.queueWrite(async () => {
       const before = this.settings.explore.savedViews;
       const target = before.find(v => v.name === name) ?? null;
       if (canonical(target) !== canonical(expected)) die('Saved view changed. Review the name collision again.');
@@ -369,12 +370,11 @@ export default class GraphPlugin extends Plugin {
         if (canonical(candidate()) !== canonical(stored)) die('Settings changed during save. Retry explicitly.');
         this.settings.explore.savedViews = next;
       } catch (error) {
-        try { await this.saveData({ settings: settingsForSave(this.settings) }); }
+        try { await this.saveSettings(); }
         catch { die('Save failed; stored settings could not be confirmed.'); }
         throw error;
       }
     });
-    return this.writes;
   }
   private saveTimer: ReturnType<typeof setTimeout> | undefined;
   /** Coalesced settings write for live controls (sliders, view state); still settings-only. */
@@ -393,8 +393,7 @@ export default class GraphPlugin extends Plugin {
   async cache(generation: BinaryGeneration, current = () => true) {
     if (!this.settings.persistLayout) return;
     const store = this.store;
-    this.writes = this.writes.catch(() => {}).then(() => { if (current() && this.settings.persistLayout && store === this.store) return store.write(generation); });
-    await this.writes;
+    await this.queueWrite(() => { if (current() && this.settings.persistLayout && store === this.store) return store.write(generation); });
   }
   async migrate(revision: number, declarationHash: string) {
     const old = this.generations[declarationHash]; if (!old || this.sourceIdentity !== 'local') return;
@@ -637,7 +636,7 @@ export class GraphView extends ItemView {
     this.panel = this.body.createDiv({ cls: 'graph-ng-panel' });
     this.explorePanel = new ExplorePanel(this.body, {
       information: this.status, members: this.panel, restoreQuery: () => previewQuery(false), bindToolbar: input => bindToolbar(this.detailRenderer?.searchControls, input),
-      performanceControls: host => performanceControls(host, this.plugin),
+      performanceControls: host => performanceControls(host, this.plugin, undefined, () => this.renderHighRes()),
       memberGroups: () => this.groupGraph?.groups, memberGroupText: label => this.groupText(label), openGroup: id => { void this.drill(id, true); },
       scope: () => this.detailScope ? this.scopeName : 'Workspace', scoped: () => Boolean(this.detailScope),
       presentation: mode => {
@@ -709,6 +708,12 @@ export class GraphView extends ItemView {
     });
   }
   performanceChanged() { this.detailRenderer?.refreshVisuals(true); this.explorePanel?.render(); }
+  renderHighRes() {
+    const url = this.contentEl.dataset.mode === 'nodes' ? this.detailRenderer?.renderImage(2) : undefined;
+    if (!url) { new Notice(PNG_NEED_NOTES); return; }
+    Object.assign(document.createElement('a'), { href: url, download: 'graph-ng-render.png' }).click();
+    new Notice('Saved high-res PNG.');
+  }
   private async refreshOnce() {
     const scope = JSON.stringify([this.plugin.sourceIdentity, this.plugin.settings.projectionFile, this.plugin.settings.groupLevel, this.plugin.settings.declaration.groups, this.view?.group ?? null]);
     if (scope !== this.contributionScope) this.contributionPage.clear();
@@ -942,23 +947,22 @@ export class GraphView extends ItemView {
       this.renderer?.dispose(); this.stage.empty();
       const selected = pages.canvas(canvasPage);
       this.renderer = new GroupRenderer(this.stage, selected, settings, id => this.drill(id), edge => this.edgeList(edge, projection, generation, source), id => this.groupColor(Number(id)), ring, () => this.toolsOverlap(), pages.ranked[0]?.count, label => this.groupText(label));
-      if (this.detailFallback) this.stage.createEl('button', { cls: 'graph-ng-back-chip', text: 'Narrow filters to see notes' }).onclick = () => this.explorePanel?.show('filters');
-      if (back) this.stage.createEl('button', { cls: 'graph-ng-back-chip', text: 'Back to ' + back.name }).onclick = () => { this.pendingCamera = back.camera; this.pendingFocus = back; void this.showDetails(); };
+      if (this.detailFallback) panelButton(this.stage, 'Narrow filters to see notes', () => this.explorePanel?.show('filters'), false, 'graph-ng-back-chip');
+      if (back) panelButton(this.stage, 'Back to ' + back.name, () => { this.pendingCamera = back.camera; this.pendingFocus = back; void this.showDetails(); }, false, 'graph-ng-back-chip');
       const head = this.stage.createDiv({ cls: 'graph-ng-groups-heading' });
       const notes = () => { void this.showDetails(); };
       stateChip(head.createDiv({ cls: 'graph-ng-state-strip' }), 'Groups', '', notes, state => this.explorePanel?.showAppearance(state), state => { if (state === 'Notes') notes(); });
       head.createSpan({ text: `${plural(projection.groups.length, 'group')} by ` });
       const group = this.appliedView?.group ?? settings.declaration.groups[settings.groupLevel];
-      const choice = head.createEl('button', { text: settings.projectionFile ? 'declared groups' : group ? groupLabel(group) : 'all notes', cls: 'graph-ng-help-trigger' });
-      choice.disabled = !!settings.projectionFile; choice.onclick = () => { this.explorePanel?.show('filters'); this.explorePanel?.root.querySelector<HTMLSelectElement>('[aria-label="Group by"]')?.focus(); };
+      panelButton(head, settings.projectionFile ? 'declared groups' : group ? groupLabel(group) : 'all notes', () => { this.explorePanel?.show('filters'); this.explorePanel?.root.querySelector<HTMLSelectElement>('[aria-label="Group by"]')?.focus(); }, !!settings.projectionFile, 'graph-ng-help-trigger');
       head.createSpan({ text: ', largest first' });
       if (size !== settings.groupCanvasPageSize) head.createSpan({ text: ` (${size} groups per page limit)` });
       const controls = this.stage.createDiv({ cls: 'graph-ng-canvas-pager' }); controls.hidden = projection.groups.length <= size;
       const previous = iconButton(controls, 'Previous groups', 'chevron-left'); previous.disabled = canvasPage === 0; previous.onclick = () => { canvasPage--; draw('previous'); };
       controls.createSpan({ text: `Groups ${projection.groups.length ? canvasPage * size + 1 : 0}–${Math.min((canvasPage + 1) * size, projection.groups.length)}, ${projection.groups.length} total` });
       const more = Math.max(0, projection.groups.length - (canvasPage + 1) * size);
-      const next = controls.createEl('button', { text: `+${more} more`, attr: { 'aria-label': 'Next groups' } }); next.hidden = next.disabled = !more; next.onclick = () => { canvasPage++; draw('next'); };
-      controls.createEl('button', { text: 'List' }).onclick = () => this.explorePanel?.show('members');
+      const next = panelButton(controls, `+${more} more`, () => { canvasPage++; draw('next'); }, !more, '', { 'aria-label': 'Next groups' }); next.hidden = !more;
+      panelButton(controls, 'List', () => this.explorePanel?.show('members'));
       if (focus) (focus === 'previous' && !previous.disabled ? previous : !next.disabled ? next : previous).focus();
       this.contentEl.dataset.canvasGroups = String(selected.groups.length);
     };
@@ -966,12 +970,12 @@ export class GraphView extends ItemView {
     this.paginate(pages.ranked, (g, host) => { const b = host.createEl('button', { cls: 'graph-ng-count-row', attr: { 'data-group': g.id } }); b.createSpan({ text: this.groupText(g.label) }); b.createSpan({ cls: 'graph-ng-count', text: plural(g.count, 'note') }); b.onclick = () => this.drill(g.id); }, this.panel, 'graph-ng-group-controls', 'Groups');
     const edges = this.section('relationships'); disclosure(edges, `Relationships (${plural(projection.groupEdges.length, 'group pair')})`);
     this.paginate(projection.groupEdges, (edge, host) => {
-      host.createEl('button', { text: `${this.groupText(pages.labels.get(edge.a)!)} ↔ ${this.groupText(pages.labels.get(edge.b)!)} (${plural(edge.total, 'edge')})`, cls: 'graph-ng-edge' }).onclick = () => this.edgeList(edge, projection, generation, source);
+      panelButton(host, `${this.groupText(pages.labels.get(edge.a)!)} ↔ ${this.groupText(pages.labels.get(edge.b)!)} (${plural(edge.total, 'edge')})`, () => this.edgeList(edge, projection, generation, source), false, 'graph-ng-edge');
     }, disclosureBody(edges));
     if (this.projection?.quarantined.length) {
       const conflicts = this.section('quarantine', 'graph-ng-quarantine');
       disclosure(conflicts, `${this.projection.quarantined.length} notes share an ID (excluded)`);
-      this.paginate(this.projection.quarantined, (note, host) => { host.createEl('button', { text: `${note.path} (${note.id})` }).onclick = () => this.openPath(note.path); }, disclosureBody(conflicts));
+      this.paginate(this.projection.quarantined, (note, host) => { panelButton(host, `${note.path} (${note.id})`, () => this.openPath(note.path)); }, disclosureBody(conflicts));
     }
     this.contentEl.dataset.mode = 'groups'; this.contentEl.dataset.groupFirstPageMs = String(nowMs() - start); this.explorePanel?.render();
     if (this.contributionPage.selection) { this.renderContributionPanel(); this.contributionPage.update(this.contributionContext()); }
@@ -983,13 +987,13 @@ export class GraphView extends ItemView {
   }
   private vaultFile(path: string) { return this.app.vault.getAbstractFileByPath(path); }
   private openPath(path: string) {
-    if (!(this.vaultFile(path) instanceof TFile)) { new Notice('The referenced note is not available locally.'); return; }
+    if (!(this.vaultFile(path) instanceof TFile)) { new Notice(NO_LOCAL_NOTE); return; }
     void this.app.workspace.openLinkText(path, '', 'tab');
   }
   /** Connection card: reuse an open note tab, a new tab, or a split to the right. */
   private openNote(path: string, mode: 'reuse' | 'tab' | 'split') {
     const file = this.vaultFile(path), w = this.app.workspace;
-    if (!(file instanceof TFile)) { new Notice('The referenced note is not available locally.'); return; }
+    if (!(file instanceof TFile)) { new Notice(NO_LOCAL_NOTE); return; }
     const leaf = mode === 'split' ? w.getLeaf('split', 'vertical') : (mode === 'reuse' && w.getLeavesOfType('markdown').find(l => !l.getViewState().pinned)) || w.getLeaf('tab');
     void leaf.openFile(file).then(() => w.revealLeaf(leaf)).catch(() => new Notice('Could not open the note'));
   }
@@ -1000,19 +1004,19 @@ export class GraphView extends ItemView {
   }
   private paginate<T>(items: readonly T[], render: (item: T, host: HTMLElement) => void, host = this.panel, listClass = 'graph-ng-list', noun = 'Items') {
     let index = 0; const size = this.plugin.settings.listPageSize, root = host.createDiv({ cls: 'graph-ng-pagination' });
-    const controls = root.createDiv({ cls: 'graph-ng-page-controls' }), previous = controls.createEl('button', { text: 'Previous page' });
-    const label = controls.createSpan(), next = controls.createEl('button', { text: 'Next page' }), list = root.createDiv({ cls: listClass });
+    const controls = root.createDiv({ cls: 'graph-ng-page-controls' }), previous = panelButton(controls, 'Previous page', () => { index--; draw(); });
+    const label = controls.createSpan(), next = panelButton(controls, 'Next page', () => { index++; draw(); }), list = root.createDiv({ cls: listClass });
     controls.hidden = items.length <= size;
     const draw = () => {
       list.empty(); for (const item of page(items, index, size)) render(item, list);
       previous.disabled = index === 0; next.disabled = (index + 1) * size >= items.length;
       label.textContent = `${noun} ${num(items.length ? index * size + 1 : 0)}–${num(Math.min((index + 1) * size, items.length))}, ${num(items.length)} total`;
     };
-    previous.onclick = () => { index--; draw(); }; next.onclick = () => { index++; draw(); }; draw();
+    draw();
   }
   /** Search the fetched group dictionary; render only the configured page, never a full tree. */
   private memberList<T>(items: readonly T[], path: (item: T) => string, browse = false) {
-    if (!browse) this.panel.createEl('button', { text: 'Back to groups' }).onclick = () => this.toGroups();
+    if (!browse) panelButton(this.panel, 'Back to groups', () => this.toGroups());
     const search = this.panel.createEl('input', { attr: { type: 'search', placeholder: 'Search name or folder…', 'aria-label': 'Search available group members' } });
     const rows = this.panel.createDiv({ cls: 'graph-ng-members' });
     const draw = () => {
@@ -1046,16 +1050,16 @@ export class GraphView extends ItemView {
     const revision = this.activeRevision, projection = this.projection, renderRevision = browse ? this.renderRevision : ++this.renderRevision, view = this.viewGeneration;
     const status = this.panel.createDiv({ text: 'Loading members…', attr: { role: 'status', 'aria-live': 'polite' } });
     const current = () => revision === this.activeRevision && view === this.viewGeneration && (!projection || currentDetailGeneration(revision, this.activeRevision, this.detailGeneration)) && renderRevision === this.renderRevision && !this.closed && this.panel.contains(status);
-    const failure = 'Could not load members. Return to groups and select this group again.';
-    const back = () => { if (!browse) this.panel.createEl('button', { text: 'Back to groups' }).onclick = () => this.toGroups(); };
+    const failure = 'Could not load members. Return to groups and select this group again.', outdated = 'Members out of date. Select the group again.';
+    const back = () => { if (!browse) panelButton(this.panel, 'Back to groups', () => this.toGroups()); };
     // An obsolete answer never fills the panel, but a status it still owns must not stay "Loading".
-    const stale = () => { if (!this.closed && this.panel.contains(status)) { status.textContent = 'Members out of date. Select the group again.'; back(); } };
+    const stale = () => { if (!this.closed && this.panel.contains(status)) { status.textContent = outdated; back(); } };
     if (!this.plugin.settings.projectionFile && (!projection || this.detailGeneration !== revision)) {
       back(); this.membersReady = ready => {
         if (!this.panel.contains(status) || this.closed) return;
         if (!ready) { status.textContent = failure; return; }
         if (revision === this.activeRevision && view === this.viewGeneration && renderRevision === this.renderRevision) return this.drill(id, browse);
-        status.textContent = 'Members out of date. Select the group again.';
+        status.textContent = outdated;
       };
       if (this.contentEl.dataset.state === 'error') this.settleMembers(false);
       return;
@@ -1069,19 +1073,19 @@ export class GraphView extends ItemView {
     if (!current()) { stale(); return; }
     status.remove();
     if (!members || !projection) {
-      if (group.openPath) this.panel.createEl('button', { text: 'Open group note' }).onclick = () => this.openPath(group.openPath!);
+      if (group.openPath) panelButton(this.panel, 'Open group note', () => this.openPath(group.openPath!));
       const local = group.identityPrefix ? this.plugin.adapter.snapshot().filter(r => this.plugin.settings.declaration.identity.some(k => typeof r.properties[k.key] === 'string' && (r.properties[k.key] as string).startsWith(group.identityPrefix!))) : [];
       if (local.length) this.memberList(local, row => row.path, browse);
       else this.panel.createDiv({ text: 'Producer aggregate: member bodies are not included. No local members matched its declared identity prefix.' });
       return;
     }
     const p = projection;
-    if (!browse) this.panel.createEl('button', { text: 'Open this group in Notes' }).onclick = () => {
+    if (!browse) panelButton(this.panel, 'Open this group in Notes', () => {
       if (this.closed || projection !== this.projection || revision !== this.activeRevision || view !== this.viewGeneration || renderRevision !== this.renderRevision) return;
       this.scopeGroup = group.key === undefined ? undefined : { key: group.key, source: this.viewSource };
       const bits = new Uint8Array(p.nodeCount); for (const i of members) bits[i] = 1;
       this.detailScope = bits; this.scopeName = this.groupText(group.label); return this.showDetails(false);
-    };
+    });
     this.memberList(Array.from(members), i => renderPath(p, i), browse);
   }
   private contributionHeading(edge?: GroupProjection['groupEdges'][number]) {
@@ -1114,8 +1118,7 @@ export class GraphView extends ItemView {
     const lookup = this.carrierLookup;
     this.paginate(edge.carriers.ids, (id, host) => {
       const path = lookup.get(edge.carriers.kind)?.get(id) ?? null;
-      const button = host.createEl('button', { text: path ?? `${id} (not resolved locally)`, cls: 'graph-ng-carrier' });
-      button.disabled = !path; if (path) button.onclick = () => this.openPath(path);
+      panelButton(host, path ?? `${id} (not resolved locally)`, () => { if (path) this.openPath(path); }, !path, 'graph-ng-carrier');
     });
   }
   private contributionContext(): ContributionContext {
@@ -1136,7 +1139,7 @@ export class GraphView extends ItemView {
     const pager = this.contributionPage; if (!pager.selection || this.closed || !this.panel) return;
     this.contributionHeading(pager.edge);
     const status = this.panel.createDiv({ cls: 'graph-ng-contribution-status', attr: { role: 'status', 'data-state': pager.status }, text: pager.message });
-    if (pager.status === 'error') status.createEl('button', { text: 'Retry' }).onclick = () => pager.retry(this.contributionContext());
+    if (pager.status === 'error') panelButton(status, 'Retry', () => pager.retry(this.contributionContext()));
     if (pager.status !== 'ready' || !pager.result) return;
     const { total, items } = pager.result, root = this.panel.createDiv({ cls: 'graph-ng-pagination' }), controls = root.createDiv();
     const previous = controls.createEl('button', { text: 'Previous page' }), next = controls.createEl('button', { text: 'Next page' });

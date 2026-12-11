@@ -481,7 +481,7 @@ export function isolationBar(bar: HTMLElement, name: string, hops: number, count
   const controls = bar.appendChild(el('div', '', 'graph-ng-reach')); controls.setAttribute('role', 'group'); controls.setAttribute('aria-label', 'Reach');
   panelHelp(controls, 'Reach', 'Steps from the starting note. Changing reach resets expanded branches.' + (badges ? ' Expand a + badge to reveal hidden neighbours.' : ''));
   for (let h = 0; h <= 3; h++) { const b = controls.appendChild(button(String(h), `Reach ${h} hops`, () => setHops(h), 'graph-ng-count')); b.setAttribute('aria-pressed', String(h === hops)); }
-  controls.append(el('span', `${count.toLocaleString()} ${count === 1 ? 'note' : 'notes'}`, 'graph-ng-count'));
+  controls.append(el('span', plural(count, 'note'), 'graph-ng-count'));
   const hint = partial ? 'Partial: scan limit reached' : expanded ? 'Expanded beyond reach' : '';
   if (hint) bar.append(el('small', hint));
 }

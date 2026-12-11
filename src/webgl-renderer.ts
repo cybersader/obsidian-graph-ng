@@ -1,34 +1,34 @@
 const nowMs = () => performance.now();
 import { fail } from "./core/declaration";
 const SUPERSEDED = 'Renderer superseded', zeroCanvas = (c?: HTMLCanvasElement) => { if (c) c.width = c.height = 0; };
-import { devicePerformance, deviceTier } from './performance';
-import { namedViewState, stateChip, type ViewState } from './view-state';
-import { groupDisplay } from './core/explore';
-import { plural } from './graph-information';
-import { carrierPairs, carrierThrough, carrierFocus, carrierAdmitted } from './carrier-lines';
-import { CanvasEdgeIndex, CANVAS_INDEX_ROWS } from './canvas-edge-index';
-import { renderPath, type RenderProjection } from './render-projection';
-import type { Settings } from './settings';
-import { adaptiveRadius, PickGrid, PositionBounds, incidentEdges, reverseHierarchy, focusTiers, tintedEdge, edgeBucket, tierNode, tierEdge, tierLabel, segmentDistance, shownTier, shownEdgeTier, tierCounts, tierLift, liftRadius, strongEdge, focusAlpha, offscreenPips, TIERS, ALL_TIERS, PIP_DIRECTIONS, canvasDetailEdges, CanvasViewport, resizeDrawingBuffer, LABEL_RATIOS, PATH_EDGE, pathStroke } from './render-data';
-import { readTheme, type GraphTheme } from './render-theme';
-import { baseRadius, sizedRadius, sizingSettings, type NodeSizingValues } from './node-sizing';
-import { buildLabels, rankFocus, type LabelAtlas } from './render-labels';
-import { anchoredLabels, ANCHORED_LABELS, ANCHORED_CANDIDATES, DIRECT_LABELS, LABEL_CHARS, middleTruncate, radialLabels, stickyLevel, tierFont, tierType, type LabelSlot, type LabelItem, labelInView, insetLabel } from './label-layout';
-import { carrierCoverage, carrierColors, categorical, degreeSizes, densityScale, edgeAlpha, edgeInk, overdraw, inkShare, edgeRanks, fadeLength, lineAdmitted, type EdgeInk, effectPolicy, prominenceKeep, zoomFade, neutralizeGroups, easeInOut, hoverPulse, groupHalos, isDark, labelFade, nodeColors, type EffectPolicy, type Halo, type RGB } from './render-effects';
-import { yieldTask } from './core/scheduler';
-import { generationCurrent } from './physics-controls';
 import { ConnectionCard, connectionGroups, isolationBar, dockCard, sheetCard, reach, neighbourhood, button, closeButton, el, type CardAction, type CardHost } from './connection-card';
-import { interestScorer, byInterest, type Scorer } from './interest';
-import { lensConnections, lensLayout, lensAmount, lensCoordinate, pickLens, type LensConnection, type LensPoint } from './lens-layout';
 import { Interaction, type RendererControls } from './interaction';
 import type { MenuPresenter } from './context-menu';
 import { invalidateSearch, disposeSearch, syncJumpReady } from './search';
 import { highlightOverlay, paintLegend } from './overlays';
-import { discloseTiers, overlapsBox } from './hub-disclosure';
-import { findPath, alternatePath, hopRows, pathNotes, OUTCOME, MAX_ALTERNATES, MAX_HOPS, type Hop } from './path-finder';
 import { Minimap, MINIMAP_H, MINIMAP_W, MINIMAP_MIN_CANVAS } from './minimap';
 import { Breadcrumb, trimHistory } from './breadcrumb';
 import { zoomStep, zoomChip, ZOOM_OUT_LIMIT } from './zoom-limit';
+import { devicePerformance, deviceTier } from './performance';
+import { namedViewState, stateChip, type ViewState } from './view-state';
+import { groupDisplay } from './core/explore';
+import { plural } from './graph-information';
+import { yieldTask } from './core/scheduler';
+import { generationCurrent } from './physics-controls';
+import type { Settings } from './settings';
+import { renderPath, type RenderProjection } from './render-projection';
+import { readTheme, type GraphTheme } from './render-theme';
+import { baseRadius, sizedRadius, sizingSettings, type NodeSizingValues } from './node-sizing';
+import { adaptiveRadius, PickGrid, PositionBounds, incidentEdges, reverseHierarchy, focusTiers, tintedEdge, edgeBucket, tierNode, tierEdge, tierLabel, segmentDistance, shownTier, shownEdgeTier, tierCounts, tierLift, liftRadius, strongEdge, focusAlpha, offscreenPips, TIERS, ALL_TIERS, PIP_DIRECTIONS, canvasDetailEdges, CanvasViewport, resizeDrawingBuffer, LABEL_RATIOS, PATH_EDGE, pathStroke } from './render-data';
+import { carrierPairs, carrierThrough, carrierFocus, carrierAdmitted } from './carrier-lines';
+import { CanvasEdgeIndex, CANVAS_INDEX_ROWS } from './canvas-edge-index';
+import { buildLabels, rankFocus, type LabelAtlas } from './render-labels';
+import { anchoredLabels, ANCHORED_LABELS, ANCHORED_CANDIDATES, DIRECT_LABELS, LABEL_CHARS, middleTruncate, radialLabels, stickyLevel, tierFont, tierType, type LabelSlot, type LabelItem, labelInView, insetLabel } from './label-layout';
+import { carrierCoverage, carrierColors, categorical, degreeSizes, densityScale, edgeAlpha, edgeInk, overdraw, inkShare, edgeRanks, fadeLength, lineAdmitted, type EdgeInk, effectPolicy, prominenceKeep, zoomFade, neutralizeGroups, easeInOut, hoverPulse, groupHalos, isDark, labelFade, nodeColors, type EffectPolicy, type Halo, type RGB } from './render-effects';
+import { interestScorer, byInterest, type Scorer } from './interest';
+import { lensConnections, lensLayout, lensAmount, lensCoordinate, pickLens, type LensConnection, type LensPoint } from './lens-layout';
+import { discloseTiers, overlapsBox } from './hub-disclosure';
+import { findPath, alternatePath, hopRows, pathNotes, OUTCOME, MAX_ALTERNATES, MAX_HOPS, type Hop } from './path-finder';
 /** Narrowest view left of the graph tools panel that still docks the card beside it (CSS px). */
 const TOOLS_MIN_ROOM = 240;
 /** Hard DOM bound for graduated focus labels, under `labelsMaxPerViewport`. */
@@ -362,6 +362,7 @@ export class DetailRenderer {
   private densityBuffer: WebGLFramebuffer | null = null;
   private densitySize = [0, 0];
   private densityReady = false;
+  private renderOverride?: number;
   private labelBuffers: WebGLBuffer[] = [];
   private atlasWidth = 0;
   private labelVaos: WebGLVertexArrayObject[] = [];
@@ -966,8 +967,9 @@ export class DetailRenderer {
   /** Lazy, at most 2048² RGBA8 pixels (16 MiB). CSS resolution avoids multiplying
    * memory by DPR². Reallocate once per size; failed sizes use Blend until resize/restore. */
   private densityTarget() {
-    const gl = this.gl!, k = Math.min(1, 2048 / Math.max(this.width, this.height));
-    const w = Math.max(1, Math.ceil(this.width * k)), h = Math.max(1, Math.ceil(this.height * k));
+    const gl = this.gl!, over = !!this.renderOverride, sw = over ? this.canvas.width : this.width, sh = over ? this.canvas.height : this.height;
+    const k = Math.min(1, (over ? 4096 : 2048) / Math.max(sw, sh));
+    const w = Math.max(1, Math.ceil(sw * k)), h = Math.max(1, Math.ceil(sh * k));
     if (w !== this.densitySize[0] || h !== this.densitySize[1]) {
       this.densitySize = [w, h];
       if (!this.textures[6]) this.texture(6);
@@ -1103,15 +1105,18 @@ export class DetailRenderer {
     const rebuildCarrier = carrierChanged && this.sizingSettings().nodeSizing?.policy === 'predictable';
     if (rebuildCarrier) this.queueSizingLabels();
     this.uploadSizes(); this.recolor(); this.choosePolicy(); if (this.ready) { this.emphasize(true); this.replayViewHover(); }
+    this.dropDensity();
+    if (this.lensAnchor >= 0) this.rebuildLens();
+    if (this.gl && this.ready && !this.lost) this.uploadView();
+    if (labels && !rebuildCarrier && this.ready) this.refreshLabels();
+    this.refresh();
+  }
+  private dropDensity() {
     if (this.gl && this.densityBuffer && !this.lost && (this.settings.visuals.edgeCompositing !== 'density' || this.settings.visuals.edgeMode !== 'all')) {
       this.gl.deleteFramebuffer(this.densityBuffer); this.densityBuffer = null;
       if (this.textures[6]) { this.gl.deleteTexture(this.textures[6]); delete this.textures[6]; }
       this.densitySize = [0, 0]; this.densityReady = false;
     }
-    if (this.lensAnchor >= 0) this.rebuildLens();
-    if (this.gl && this.ready && !this.lost) this.uploadView();
-    if (labels && !rebuildCarrier && this.ready) this.refreshLabels();
-    this.refresh();
   }
   /** Cached degree sizes at the current "Adapt to zoom" prominence step; drawing, picking and
    * label offsets all read these. O(n) only when the step or sizing changes, never per frame. */
@@ -1146,7 +1151,7 @@ export class DetailRenderer {
       }
     } finally { gl.deleteSync(fence); }
   }
-  private renderScale() { return Math.min(window.devicePixelRatio || 1, devicePerformance.fast(this.settings.performance) ? 1 : Infinity); }
+  private renderScale() { return this.renderOverride ?? Math.min(window.devicePixelRatio || 1, devicePerformance.fast(this.settings.performance) ? 1 : Infinity); }
   private resize(allowGpuResize = false) {
     const changed = this.width !== Math.max(1, this.container.clientWidth) || this.height !== Math.max(1, this.container.clientHeight) || this.dpr !== this.renderScale();
     if (!changed && this.canvas.width === Math.round(this.width * this.dpr) && this.canvas.height === Math.round(this.height * this.dpr)) return false;
@@ -1451,8 +1456,8 @@ export class DetailRenderer {
     if (!v.zoomAdapt || !v.edgeOpacity || v.edgeMode === 'off') return [1, Infinity] as const;
     if (this.ink?.display !== this.display) this.ink = { ...edgeInk(this.display, rows?.source ?? this.projection.source, rows?.target ?? this.projection.target, rows ? () => true : this.edgeDrawn, 4096, this.carrierCount > 0), display: this.display };
     const layers = overdraw(this.ink, edges, width, this.scale);
-    // Bounded overview allowance; home/8 and closer use the original share. Retained alpha has no zoom boost.
-    const overview = Math.max(1, Math.min(8, this.camera.ratio / this.homeRatio * 8));
+    // Bounded overview allowance with sublinear zoom exponent so ink stays monotonically non-decreasing when zooming in.
+    const overview = Math.max(1, Math.min(8, 8 * Math.max(0, this.camera.ratio / this.homeRatio) ** .4));
     return [Math.min(1, inkShare(v, layers) * overview), fadeLength(v, this.ink, this.scale, layers)] as const;
   }
   private edgeDrawn = (e: number) => !!this.edgeOn[e] && !!this.filterVisible[this.projection.source[e]!] && !!this.filterVisible[this.projection.target[e]!];
@@ -1768,7 +1773,7 @@ export class DetailRenderer {
     const drawStart = nowMs(), more = this.animate(drawStart);
     const gl = this.gl, p = this.theme.palette, zoom = this.camera.ratio / this.homeRatio, v = this.settings.visuals;
     this.adaptSizes(zoom); this.layoutLens();
-    if (!gl) { this.drawCanvas(); this.placeOverlay(); devicePerformance.frame(nowMs() - drawStart); if (more) this.refresh(); return; }
+    if (!gl) { if (this.renderOverride) { this.drawCanvas(); return; } this.drawCanvas(); this.placeOverlay(); devicePerformance.frame(nowMs() - drawStart); if (more) this.refresh(); return; }
     gl.viewport(0, 0, this.canvas.width, this.canvas.height); gl.clearColor(p[8]! / 255, p[9]! / 255, p[10]! / 255, 1); gl.clear(gl.COLOR_BUFFER_BIT);
     const lod = this.lodLevel(), policy = this.policy, fade = labelFade(this.settings.nodeSize, this.settings.labelRenderedSizeThreshold, this.camera.ratio, LABEL_RATIOS, v.labelFade && v.namePriority !== 'all', lod);
     const notes = this.carrierLevel(zoom), edgeWidth = this.edgeWidth(zoom), alpha = edgeAlpha(v, v.zoomAdapt ? 0 : this.visibleEdges, v.zoomAdapt ? 1 : zoom, policy.dark);
@@ -1818,8 +1823,30 @@ export class DetailRenderer {
       else if (i === 2) gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, this.atlas!.levels[lod]!.length / 13);
       else gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, this.discData[hub]!.length / 8);
     }
-    gl.bindVertexArray(null); this.placeOverlay(); const cost = nowMs() - drawStart; this.timings.maxDraw = Math.max(this.timings.maxDraw || 0, cost); devicePerformance.frame(cost);
-    if (more) this.refresh();
+    gl.bindVertexArray(null);
+    if (!this.renderOverride) { this.placeOverlay(); const cost = nowMs() - drawStart; this.timings.maxDraw = Math.max(this.timings.maxDraw || 0, cost); devicePerformance.frame(cost); if (more) this.refresh(); }
+  }
+  /** Render one full-detail, high-resolution frame of the current view and return a PNG data URL. */
+  renderImage(scale = 2): string | undefined {
+    if (this.disposed || this.lost || !this.ready) return;
+    const gl = this.gl, { settings, policy, dpr, reducedCanvas, canvasEdges, canvasInk, canvasRules } = this;
+    const { width: w, height: h } = this.canvas, v = settings.visuals;
+    const vp = gl?.getParameter(gl.MAX_VIEWPORT_DIMS) as ArrayLike<number> | null;
+    const cap = Math.max(1, Math.min(4096, ...(gl ? [gl.getParameter(gl.MAX_TEXTURE_SIZE), vp?.[0], vp?.[1]] : []).map(x => Number(x) || 4096)));
+    const next = Math.min(Math.max(1, scale) * Math.max(1, window.devicePixelRatio || 1), cap / Math.max(1, this.width, this.height));
+    const full = { ...v, zoomAdapt: false, edgeCompositing: gl ? 'density' as const : v.edgeCompositing, curvesMaxEdges: Math.max(v.curvesMaxEdges, this.visibleEdges), glowMaxNodes: Math.max(v.glowMaxNodes, this.visibleNodes) };
+    try {
+      this.settings = { ...settings, visuals: full, ...(gl ? {} : { canvasMaxDetailNodes: Math.max(settings.canvasMaxDetailNodes, this.visibleNodes), canvasMaxDetailEdges: Math.max(settings.canvasMaxDetailEdges, this.visibleEdges) }) };
+      this.choosePolicy(); if (!gl && reducedCanvas) this.prepareCanvasRows();
+      this.renderOverride = this.dpr = next;
+      resizeDrawingBuffer(this.canvas, Math.max(1, Math.round(this.width * next)), Math.max(1, Math.round(this.height * next)));
+      this.paint(); gl?.finish?.(); return this.canvas.toDataURL('image/png');
+    } finally {
+      this.renderOverride = undefined; Object.assign(this, { settings, policy, dpr }, gl ? {} : { reducedCanvas, canvasEdges, canvasInk, canvasRules });
+      if (!gl && this.canvasHint) this.canvasHint.hidden = !reducedCanvas;
+      this.dropDensity(); resizeDrawingBuffer(this.canvas, w, h);
+      if (!this.disposed && !this.lost && this.ready) this.refresh();
+    }
   }
   /** Current label level with hysteresis; idempotent for an unchanged camera ratio. */
   private lodLevel() { return this.labelLevel = stickyLevel(this.labelLevel, this.camera.ratio, LABEL_RATIOS); }

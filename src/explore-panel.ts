@@ -102,6 +102,9 @@ function selectControl(host: HTMLElement, label: string) { return host.createEl(
 function selectOption(host: HTMLElement, value: string | undefined, text = value) { return host.createEl('option', { value, text }); }
 function checkbox(host: HTMLElement, label: string) { return host.createEl('input', { attr: { type: 'checkbox', 'aria-label': label } }); }
 function errorBox(host: HTMLElement, text?: string) { return host.createDiv({ cls: 'graph-ng-explore-error', text, attr: { role: 'alert' } }); }
+function statusBox(host: HTMLElement, text = '', cls = 'graph-ng-explore-note') { return host.createDiv({ cls, text, attr: { role: 'status', 'aria-live': 'polite' } }); }
+function busyButton(host: HTMLElement, text: string, busy: boolean, click: () => unknown, disabled = false, cls = '') { const b = panelButton(host, '', click, disabled, cls); workingText(b, text, busy); return b; }
+const toggleItem = (list: string[], item: string, remove: boolean) => remove ? list.filter(x => x !== item) : [...list, item];
 const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
 /** One nonmodal overlay; opening tools never changes the canvas rectangle or graph. */
 export class ExplorePanel {
@@ -468,8 +471,8 @@ export class ExplorePanel {
       count();
     };
     property.onchange = op.onchange = sync; values.onchange = count; sync();
-    const add = form.createEl('button', { text: action, cls: filter ? 'graph-ng-add' : 'mod-cta' }), error = errorBox(form);
-    add.onclick = () => {
+    const error = errorBox(form);
+    panelButton(form, action, () => {
       try {
         const key = property.value.slice(2); let p: Predicate;
         if (property.value === 'folder') p = folderPredicate(folder.value);
@@ -479,7 +482,8 @@ export class ExplorePanel {
         validatePredicate(p); if (p.kind === 'in' && !p.values.length) fail('Choose at least one value');
         error.textContent = ''; submit(p);
       } catch (e) { error.textContent = errorText(e); }
-    };
+    }, false, filter ? 'graph-ng-add' : 'mod-cta');
+    form.appendChild(error);
     this.expressionField(host, r, action === 'Add filter' ? 'Filter expression' : 'Rule expression', 'filter', expr => submit({ kind: 'expr', expr }));
   }
   private groups(host: HTMLElement, r: ExploreResult) {
@@ -505,9 +509,9 @@ export class ExplorePanel {
     const nodes = this.host.mode() === 'nodes', actions = host.createDiv({ cls: 'graph-ng-row graph-ng-group-actions' });
     const order = Array.from(r.groupKeys.keys()).filter(i => r.groupTotals[i]).sort((a, b) => r.groupTotals[b]! - r.groupTotals[a]! || a - b);
     if (nodes) {
-      const all = order.map(i => r.groupKeys[i]!).filter(k => k.length <= VIEW_LIMITS.keyLength), collapse = actions.createEl('button', { text: 'Collapse all' });
-      collapse.disabled = all.length > VIEW_LIMITS.keys; if (collapse.disabled) panelHelp(actions, 'Group limit', `Collapse up to ${num(VIEW_LIMITS.keys)} groups at once.`);
-      collapse.onclick = () => this.update({ collapsedGroups: all });
+      const all = order.map(i => r.groupKeys[i]!).filter(k => k.length <= VIEW_LIMITS.keyLength), over = all.length > VIEW_LIMITS.keys;
+      panelButton(actions, 'Collapse all', () => this.update({ collapsedGroups: all }), over);
+      if (over) panelHelp(actions, 'Group limit', `Collapse up to ${num(VIEW_LIMITS.keys)} groups at once.`);
       panelButton(actions, 'Expand all', () => this.update({ collapsedGroups: [] }));
     }
     if (this.view.hiddenGroups.length) panelButton(actions, 'Show all', () => this.update({ hiddenGroups: [] }));
@@ -517,14 +521,13 @@ export class ExplorePanel {
       const eye = checkbox(item, `Show ${label}`); eye.checked = !hidden.has(key);
       // Persisted keys are capped; an over-long key cannot be hidden or collapsed by name.
       const storable = key.length <= VIEW_LIMITS.keyLength; eye.disabled = !storable && eye.checked;
-      eye.onchange = () => this.update({ hiddenGroups: eye.checked ? this.view.hiddenGroups.filter(k => k !== key) : [...this.view.hiddenGroups, key] });
+      eye.onchange = () => this.update({ hiddenGroups: toggleItem(this.view.hiddenGroups, key, eye.checked) });
       item.createSpan({ cls: 'graph-ng-swatch' }).style.background = this.host.groupColor(i);
-      const name = item.createEl('button', { cls: 'graph-ng-legend-name', text: label, attr: { 'aria-label': `${nodes ? 'Frame' : 'Open members of'} ${label}` } });
-      name.onclick = () => this.host.focusGroup(i);
+      panelButton(item, label, () => this.host.focusGroup(i), false, 'graph-ng-legend-name', { 'aria-label': `${nodes ? 'Frame' : 'Open members of'} ${label}` });
       this.legendCount(item, r.groupVisible[i]!, r.groupTotals[i]!, 'note');
       if (nodes) {
         const fold = iconButton(item, `${collapsed.has(key) ? 'Expand' : 'Collapse'} ${label}`, collapsed.has(key) ? 'plus' : 'minus', 'graph-ng-fold clickable-icon', { 'data-focus-key': `group-fold:${key}`, 'aria-pressed': String(collapsed.has(key)) }); fold.disabled = !storable && !collapsed.has(key);
-        fold.onclick = () => this.update({ collapsedGroups: collapsed.has(key) ? this.view.collapsedGroups.filter(k => k !== key) : [...this.view.collapsedGroups, key] }, collapsed.has(key) ? () => this.host.focusGroup(i) : undefined);
+        fold.onclick = () => this.update({ collapsedGroups: toggleItem(this.view.collapsedGroups, key, collapsed.has(key)) }, collapsed.has(key) ? () => this.host.focusGroup(i) : undefined);
       }
     }
     const notes = nodes ? this.host.carriers() : 0;
@@ -554,7 +557,7 @@ export class ExplorePanel {
   }
   private colors(host: HTMLElement, r: ExploreResult) {
     const d = this.settings.declaration, hidden = new Set(this.view.hiddenColors), list = host.createDiv({ cls: 'graph-ng-legend' });
-    const toggle = (name: string, on: boolean) => this.update({ hiddenColors: on ? this.view.hiddenColors.filter(n => n !== name) : [...this.view.hiddenColors, name] });
+    const toggle = (name: string, on: boolean) => this.update({ hiddenColors: toggleItem(this.view.hiddenColors, name, on) });
     d.colors.forEach((rule, i) => {
       const item = list.createDiv({ cls: 'graph-ng-legend-row' }), eye = checkbox(item, `Show ${rule.name}`);
       eye.checked = !hidden.has(rule.name); eye.onchange = () => toggle(rule.name, eye.checked);
@@ -564,8 +567,7 @@ export class ExplorePanel {
       } else item.createSpan({ cls: 'graph-ng-swatch', attr: { title: rule.color } }).style.background = rule.color;
       item.createSpan({ cls: 'graph-ng-legend-name', text: rule.name, attr: { title: describePredicate(rule.predicate) } });
       countSpan(item, r.colorCounts[i]!);
-      const up = item.createEl('button', { cls: 'clickable-icon', text: '↑', attr: { 'aria-label': `Move ${rule.name} earlier (first match wins)` } }); up.disabled = i === 0;
-      up.onclick = () => { const next = d.colors.slice(); [next[i - 1], next[i]] = [next[i]!, next[i - 1]!]; void this.host.setColors(next); };
+      panelButton(item, '↑', () => { const next = d.colors.slice(); [next[i - 1], next[i]] = [next[i]!, next[i - 1]!]; void this.host.setColors(next); }, i === 0, 'clickable-icon', { 'aria-label': `Move ${rule.name} earlier (first match wins)` });
       panelButton(item, '×', () => void this.host.setColors(d.colors.filter((_, j) => j !== i)), false, 'clickable-icon', { 'aria-label': `Delete rule ${rule.name}` });
     });
     const rest = list.createDiv({ cls: 'graph-ng-legend-row' }), eye = checkbox(rest, 'Show notes matching no rule');
@@ -591,7 +593,7 @@ export class ExplorePanel {
     const hidden = new Set(this.view.hiddenTypes), list = host.createDiv({ cls: 'graph-ng-legend graph-ng-type-legend', attr: { role: 'list', 'aria-label': 'Relationship types and edges shown' } });
     r.types.forEach((type, i) => {
       const item = list.createDiv({ cls: 'graph-ng-legend-row', attr: { role: 'listitem' } }), eye = checkbox(item, `Show ${type} relationships`);
-      eye.checked = !hidden.has(type); eye.onchange = () => this.update({ hiddenTypes: eye.checked ? this.view.hiddenTypes.filter(t => t !== type) : [...this.view.hiddenTypes, type] });
+      eye.checked = !hidden.has(type); eye.onchange = () => this.update({ hiddenTypes: toggleItem(this.view.hiddenTypes, type, eye.checked) });
       item.createSpan({ cls: 'graph-ng-legend-name', text: type });
       this.legendCount(item, r.typeVisible[i]!, r.typeTotals[i]!, 'edge');
     });
@@ -698,10 +700,9 @@ export class ExplorePanel {
     const unsettled = this.host.layoutSettled?.() === false;
     if (unsettled) this.note(host, this.host.layoutOutcome?.() || 'Layout not settled');
     const actions = host.createDiv({ cls: 'graph-ng-layout-actions' });
-    const apply = this.applyButton = actions.createEl('button', { cls: 'mod-cta' }); workingText(apply, this.physicsBusy ? 'Recomputing…' : unsettled ? 'Keep refining' : 'Apply layout', this.physicsBusy);
+    this.applyButton = busyButton(actions, this.physicsBusy ? 'Recomputing…' : unsettled ? 'Keep refining' : 'Apply layout', this.physicsBusy, () => run(), false, 'mod-cta');
     const changes = actions.createDiv({ cls: 'graph-ng-layout-changes', attr: { 'aria-live': 'polite' } }); summarize();
     this.updateLayoutApply();
-    apply.onclick = () => run();
     const run = async () => {
       if (this.physicsBusy || this.disposed) return;
       try {
@@ -741,7 +742,7 @@ export class ExplorePanel {
       ['compensation', 'Shrink crowded dots', '%', { min: 0, max: 100 }], ['floor', 'Retain base size', '%', { min: .1, max: 100, k: 2 }],
     ];
     const help = { radius: 'Dot radius before zoom and crowding adjustments. Type a larger value for larger dots.', compensation: 'How much crowding shrinks dots, not the space between them. 0 turns shrinking off.', floor: 'Minimum base radius kept after crowding shrink, not a percentage of hub size. Applies equally to every note. Tiny dots also have a one-device-pixel radius minimum.' };
-    const message = group.createDiv({ cls: 'graph-ng-explore-note', attr: { role: 'status', 'aria-live': 'polite' } }); message.textContent = this.sizingMessage;
+    const message = statusBox(group, this.sizingMessage);
     const changed = (key: keyof NodeSizingValues, value: string) => { draft[key] = value; this.sizingPreview = false; this.host.previewSizing?.(null); this.sizingMessage = message.textContent = 'Draft not previewed or saved.'; };
     const curve = settingSelect(body, 'Size by connections', 'Chooses how connection counts change dot sizes. Previous keeps the earlier sizing curve.', [['sqrt', 'Square root'], ['log', 'Logarithmic'], ['linear', 'Linear'], ['legacy', 'Previous']], draft.curve, value => changed('curve', value), 'graph-ng-select', this.sizingBusy);
     sync.push(() => { curve.value = draft.curve; });
@@ -757,20 +758,19 @@ export class ExplorePanel {
     const preview = () => { try { this.host.previewSizing?.(values()); this.sizingPreview = true; this.sizingMessage = 'Previewing. Not saved.'; } catch (e) { this.host.previewSizing?.(null); this.sizingPreview = false; this.sizingMessage = `Not previewed: ${String(e)}`; } message.textContent = this.sizingMessage; };
     const actions = group.createDiv({ cls: 'graph-ng-form' });
     panelButton(actions, 'Preview sizing', preview, this.sizingBusy || !this.host.previewSizing);
-    const apply = actions.createEl('button'); workingText(apply, this.sizingBusy ? 'Saving…' : 'Apply sizing', this.sizingBusy); apply.disabled = this.sizingBusy || !this.host.applySizing;
-    apply.onclick = async () => {
+    busyButton(actions, this.sizingBusy ? 'Saving…' : 'Apply sizing', this.sizingBusy, async () => {
       if (this.sizingBusy || this.disposed) return;
       try { const v = values(); this.sizingBusy = true; this.render(); await this.host.applySizing!(v); this.sizingDraft = undefined; this.sizingPreview = false; this.sizingMessage = 'Saved'; }
       catch (e) { this.host.previewSizing?.(null); this.sizingMessage = `Not saved: ${String(e)}. Preview cleared.`; }
       finally { this.sizingBusy = false; if (!this.disposed) this.render(); }
-    };
+    }, this.sizingBusy || !this.host.applySizing);
     panelButton(actions, 'Restore sizing', () => { this.host.previewSizing?.(null); this.sizingDraft = undefined; this.sizingPreview = false; this.sizingMessage = 'Saved sizing restored'; this.render(); }, this.sizingBusy);
   }
   /** Opinionated defaults for the loaded graph's shape. Preview is unsaved; only Apply writes. */
   private suggested(host: HTMLElement) {
     const list = this.host.suggestions?.(); if (list === undefined) return;
     const box = host.createDiv({ cls: 'graph-ng-nodes' });
-    const message = box.createDiv({ cls: 'graph-ng-explore-note', attr: { role: 'status', 'aria-live': 'polite' } }); message.textContent = this.suggestMessage;
+    const message = statusBox(box, this.suggestMessage);
     if (!list) return void this.note(box, 'Open Notes first.');
     if (!list.length) return void this.note(box, 'Settings already match.');
     const apply = async (items: Suggestion[]) => {
@@ -789,7 +789,7 @@ export class ExplorePanel {
       this.suggestPreview = !this.suggestPreview; this.host.previewSuggestions!(this.suggestPreview ? list : null);
       this.suggestMessage = this.suggestPreview ? 'Previewing. Not saved.' : ''; this.render();
     }, this.suggestBusy || !this.host.previewSuggestions);
-    const all = actions.createEl('button', { cls: 'mod-cta' }); workingText(all, this.suggestBusy ? 'Saving…' : 'Apply all', this.suggestBusy); all.disabled = this.suggestBusy || !this.host.applySuggestions; all.onclick = () => apply(list);
+    busyButton(actions, this.suggestBusy ? 'Saving…' : 'Apply all', this.suggestBusy, () => apply(list), this.suggestBusy || !this.host.applySuggestions, 'mod-cta');
   }
   private display(host: HTMLElement) {
     const s = this.settings, v = s.visuals;
@@ -897,10 +897,7 @@ export class ExplorePanel {
     const nodes = this.settings.declaration.display.reifiedAsNodes, count = this.host.relationshipNotes?.() ?? 0;
     const row = host.createDiv({ cls: 'graph-ng-row graph-ng-segmented', attr: { role: 'group', 'aria-label': 'Relationship notes' } });
     panelHelp(row, this.tool === 'appearance' ? 'Draw as' : 'Relationship notes', RELATIONSHIP_HELP);
-    for (const [value, text] of [[false, 'Lines'], [true, 'Notes']] as const) {
-      const button = row.createEl('button', { text, attr: { 'aria-pressed': String(nodes === value) } }); button.disabled = this.relationBusy || nodes === value;
-      button.onclick = () => { this.relationPending = value; this.render(); };
-    }
+    for (const [value, text] of [[false, 'Lines'], [true, 'Notes']] as const) panelButton(row, text, () => { this.relationPending = value; this.render(); }, this.relationBusy || nodes === value, '', { 'aria-pressed': String(nodes === value) });
     if (nodes) settingSelect(host, 'Relationship lines', 'Auto folds tiny dots. Through keeps both legs. Direct joins endpoints. Endpoint notes stay connected.', [['auto', 'Auto (default)'], ['through', 'Through the note'], ['direct', 'Direct']], this.settings.visuals.carrierLines, value => { this.settings.visuals.carrierLines = value as Visuals['carrierLines']; this.settings.visuals.carrierLod = value !== 'through'; this.host.visualsChanged(false); });
     if (this.relationPending !== undefined && this.relationPending !== nodes) {
       const value = this.relationPending, confirm = host.createDiv({ cls: 'graph-ng-relation-confirm' });
@@ -961,7 +958,7 @@ export class ExplorePanel {
     }, Boolean(issue), '', { 'aria-label': `Open view ${saved.name}` });
   }
   private views(host: HTMLElement) {
-    workingText(host.createDiv({ attr: { role: 'status', 'aria-live': 'polite' } }), this.viewMessage, this.viewBusy || this.viewMessage.startsWith('Opening '));
+    workingText(statusBox(host, '', ''), this.viewMessage, this.viewBusy || this.viewMessage.startsWith('Opening '));
     const back = () => { this.viewDraft = undefined; this.viewCollision = undefined; this.viewSaved = undefined; this.viewMessage = ''; this.render(); this.body.querySelector<HTMLButtonElement>('button')?.focus(); };
     const draft = this.viewDraft;
     if (draft) {

@@ -159,4 +159,33 @@ function control(host,label){return host.all().find(e=>e.options.attr?.['aria-la
   await assert.rejects(stale[mangle.commitPerformance](new Set(['fast']),true,()=>++checks===1));assert.equal(stale.settings.performance,'quality');assert.deepEqual(local(stale),oldLocal);sharedOnly(stale);
   console.log('PASS stale candidate restores both shared and device-local state');
 
+  const fullDetail=await plugin();fullDetail.settings.performance='fast';fullDetail.settings.visuals.zoomAdapt=true;fullDetail.settings.visuals.edgeCompositing='blend';fullDetail.settings.visuals.curvesMaxEdges=25000;
+  let fullDetailRefreshed=0,fullDetailRedraws=0;
+  fullDetail.app={workspace:{getLeavesOfType:()=>[{view:{[mangle.performanceChanged??'performanceChanged'](){fullDetailRefreshed++;}}}]}};
+  const fullDetailHost=new Element();mod.exports.__controls(fullDetailHost,fullDetail,()=>fullDetailRedraws++);
+  const fullDetailBtn=fullDetailHost.all().find(e=>e.tagName==='BUTTON'&&e.textContent==='Full-detail view');
+  assert.ok(fullDetailBtn);fullDetailBtn.onclick();await fullDetail.save();
+  assert.equal(fullDetail.settings.performance,'quality');assert.equal(local(fullDetail).settings.performance,'quality');
+  assert.equal(fullDetail.settings.visuals.zoomAdapt,false);assert.equal(fullDetail.settings.visuals.edgeCompositing,'density');
+  assert.ok(fullDetail.settings.visuals.curvesMaxEdges>=250000);
+  assert.equal(fullDetail.disk.settings.visuals.zoomAdapt,false);assert.equal(fullDetail.disk.settings.visuals.edgeCompositing,'density');
+  assert.ok(fullDetail.disk.settings.visuals.curvesMaxEdges>=250000);
+  assert.equal(fullDetailRedraws,1);assert.equal(fullDetailRefreshed,1);sharedOnly(fullDetail);
+  // Preserve an existing higher curvesMaxEdges ceiling and read live settings at click time.
+  fullDetail.settings=structuredClone(fullDetail.settings);fullDetail.settings.performance='auto';fullDetail.settings.visuals.curvesMaxEdges=500000;
+  fullDetailBtn.onclick();await fullDetail.save();
+  assert.equal(fullDetail.settings.performance,'quality');assert.equal(local(fullDetail).settings.performance,'quality');
+  assert.equal(fullDetail.settings.visuals.curvesMaxEdges,500000);assert.equal(fullDetail.disk.settings.visuals.curvesMaxEdges,500000);
+  assert.equal(fullDetailRedraws,2);assert.equal(fullDetailRefreshed,2);sharedOnly(fullDetail);
+  console.log('PASS Full-detail view sets quality locally, density/no-zoom-adapt/curves ceiling in shared save, preserves higher ceiling, and triggers redraw');
+
+  let hiResCalls=0;const hiResHost=new Element();mod.exports.__controls(hiResHost,fullDetail,undefined,()=>{hiResCalls++;});
+  const hiResBtn=hiResHost.all().find(e=>e.tagName==='BUTTON'&&e.textContent==='Render high-res PNG');
+  assert.ok(hiResBtn);hiResBtn.onclick();assert.equal(hiResCalls,1);
+  assert.equal(fullDetailHost.all().find(e=>e.textContent==='Render high-res PNG'),undefined);
+  const settingsTab=new mod.exports.__settings(fullDetail);settingsTab.containerEl=new Element();settingsTab.display();
+  assert.equal(settingsTab.containerEl.all().find(e=>e.textContent==='Render high-res PNG'),undefined);
+  assert.ok(settingsTab.containerEl.all().find(e=>e.tagName==='BUTTON'&&e.textContent==='Full-detail view'));
+  console.log('PASS Render high-res PNG button appears and fires only when callback is provided, omitted in Settings tab');
+
 })().catch(e=>{console.error(e);process.exitCode=1;});

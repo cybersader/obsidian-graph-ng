@@ -2181,7 +2181,7 @@ test('compiled overview admission is capped at eight shares and retained alpha h
   for (const zoom of [.001, .125, .25, 1, 8]) {
     r.camera.ratio = r[k('homeRatio')] * zoom;
     const share = r[k('edgeQuiet')](1)[0], base = .2 / (10000 / r.scale);
-    expect(share).toBeCloseTo(Math.min(1, base * Math.max(1, Math.min(8, zoom * 8))), 12);
+    expect(share).toBeCloseTo(Math.min(1, base * Math.max(1, Math.min(8, 8 * zoom ** .4))), 12);
     expect(share).toBeLessThanOrEqual(Math.min(1, base * 8));
   }
   r[k('edgeQuiet')] = () => [1, Infinity]; r.atlas = undefined;
